@@ -2257,6 +2257,8 @@ async function supa(path, opts){
   if (!r.ok) throw new Error(r.status + ' ' + t.slice(0, 200));
   return t ? JSON.parse(t) : null;
 }
+// shown when the server does not answer at all (free Supabase projects pause after about a week without use)
+const SERVER_DOWN = 'みんなの譜面のサーバーに接続できません。サーバーが一時停止している可能性があります（管理者は Supabase の画面で Restore を押してください）。';
 const SHARE = { list: [], sort: 'new', state: 'idle', mine: new Set(store.get('rb-shared', [])) };
 function ownerToken(){
   let t = store.get('rb-owner', null);
@@ -2270,7 +2272,7 @@ async function loadShared(){
   try {
     SHARE.list = await supa(`/rest/v1/charts?select=id,created_at,title,author,bpm,duration,note_count,plays,audio_path${ADMIN ? ',hidden' : ''}&order=${SHARE.sort === 'new' ? 'created_at' : 'plays'}.desc&limit=60${sharedQuery()}`);
     SHARE.state = 'ready';
-  } catch(e) { SHARE.state = 'error'; }
+  } catch(e) { SHARE.state = e instanceof TypeError ? 'down' : 'error'; }
   renderShared();
 }
 function sharedQuery(){
@@ -2283,7 +2285,7 @@ function renderShared(msg){
   const box = $('sharedList');
   $('sharedTabs').hidden = !shareOn();
   if (!shareOn()) { $('sharedNote').textContent = 'サーバーがまだつながっていません（README の「みんなの譜面」を参照）。'; box.innerHTML = ''; return; }
-  $('sharedNote').textContent = msg || ({ loading:'読み込み中…', error:'一覧を読み込めませんでした。通信状況を確かめて「更新」を押してください。' }[SHARE.state]
+  $('sharedNote').textContent = msg || ({ loading:'読み込み中…', error:'一覧を読み込めませんでした。通信状況を確かめて「更新」を押してください。', down:SERVER_DOWN }[SHARE.state]
     || (SHARE.list.length ? '' : $('sharedSearch').value.trim() ? '見つかりませんでした。別のことばで探してみてください。' : 'まだ譜面がありません。マイ曲のエディタで「みんなに公開」を押すと、ここに並びます。'));
   box.innerHTML = SHARE.state === 'ready' ? SHARE.list.map((c, i) => {
     if (ADMIN && SHARE.editing === c.id) return `<div class="mysong"><div class="edit">
@@ -2357,7 +2359,7 @@ $('sharedList').addEventListener('click', async e => {
     const rec = { id:'s-' + full.id, title:full.title, bpm:full.bpm, phase:full.phase, diff:0.6, seed:full.seed, an:{ dur:full.duration }, notes:notesFromRows(full.notes) };
     startGame(stageOf(rec, buffer));
     supa('/rest/v1/rpc/count_play', { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify({ chart_id:full.id }) }).catch(() => {});
-  } catch(err) { renderShared('この譜面を読み込めませんでした。削除されたか、通信に失敗した可能性があります。'); }
+  } catch(err) { renderShared(err instanceof TypeError ? SERVER_DOWN : 'この譜面を読み込めませんでした。削除されたか、通信に失敗した可能性があります。'); }
   b.disabled = false; b.textContent = '遊ぶ';
 });
 // publishing from the editor
@@ -2401,7 +2403,7 @@ $('pubGo').addEventListener('click', async () => {
     SHARE.mine.add(row.id); store.set('rb-shared', [...SHARE.mine]); store.set('rb-author', author);
     msg('公開しました。メニューの「みんなの譜面」に並んでいます。');
     loadShared();
-  } catch(err) { msg('公開できませんでした：' + err.message); $('pubGo').disabled = false; }
+  } catch(err) { msg(err instanceof TypeError ? SERVER_DOWN : '公開できませんでした：' + err.message); $('pubGo').disabled = false; }
 });
 
 /* ---------------- chart editor ---------------- */
