@@ -333,7 +333,7 @@ kbd{font:700 11px var(--mono);padding:2px 6px;border-radius:4px;border:1px solid
     <label class="field"><input type="checkbox" id="edRec"> 録音（再生中に ↑↓→ で置く・↑長押しで溜め）</label>
     <label class="field">拡大 <input type="range" id="edZoom" min="16" max="200" value="64"></label>
     <span class="ed-group" role="group" aria-label="道具"><button class="ed-btn tool on" id="edToolPen" title="クリックでノーツを置く・消す（Shift＋ドラッグで範囲選択）">置く</button><button class="ed-btn tool" id="edToolSel" title="ドラッグで範囲選択、選んだノーツはドラッグで移動">選ぶ</button></span>
-    <span class="ed-group" role="group" aria-label="選択したノーツ"><button class="ed-btn" id="edCopy" title="⌘C">コピー</button><button class="ed-btn" id="edCut" title="⌘X">切り取り</button><button class="ed-btn" id="edPaste" title="⌘V：再生位置に貼り付け">貼り付け</button><button class="ed-btn" id="edDup" title="⌘D：選択のすぐ後ろに複製">複製</button><button class="ed-btn" id="edDelSel" title="Delete">削除</button></span>
+    <span class="ed-group" role="group" aria-label="選択したノーツ"><button class="ed-btn" id="edCopy" title="⌘C">コピー</button><button class="ed-btn" id="edCut" title="⌘X">切り取り</button><button class="ed-btn" id="edPaste" title="⌘V：再生位置に貼り付け">貼り付け</button><button class="ed-btn" id="edDup" title="⌘D：選択のすぐ後ろに複製">複製</button><button class="ed-btn" id="edDelSel" title="Delete">削除</button><button class="ed-btn" id="edCrumble" title="選んだ ↑ / 溜め で跳ぶ屋上を崩れる屋上にする（もう一度で戻す）">崩れる屋上</button></span>
     <button class="ed-btn" id="edUndo">元に戻す</button>
     <button class="ed-btn" id="edClear">全消去</button>
     <button class="ed-btn" id="edJson">書き出し / 読み込み</button>
@@ -603,6 +603,8 @@ function sfx(kind){
   if (kind === 'kick') { tone(t, 'square', 520, 0.06, 0.12, sfxBus); noise(t, 0.08, 'highpass', 3000, 0.18, sfxBus); }
   if (kind === 'land') { noise(t, 0.06, 'lowpass', 600, 0.25, sfxBus); const o = tone(t, 'sine', 130, 0.12, 0.32, sfxBus); o.frequency.exponentialRampToValueAtTime(60, t + 0.1); }
   if (kind === 'stumble') tone(t, 'square', 140, 0.08, 0.1, sfxBus);
+  if (kind === 'crack') { noise(t, 0.035, 'bandpass', 4200, 0.12, sfxBus); tone(t, 'square', 2200, 0.02, 0.025, sfxBus); }
+  if (kind === 'crumble') { noise(t, 0.4, 'lowpass', 700, 0.2, sfxBus, 180); noise(t + 0.05, 0.25, 'bandpass', 2500, 0.06, sfxBus); }
   if (kind === 'crash') { noise(t, 0.25, 'lowpass', 900, 0.5, sfxBus); tone(t, 'sine', 70, 0.3, 0.4, sfxBus); }
   if (kind === 'fail') { const o = tone(t, 'sawtooth', 420, 0.7, 0.18, sfxBus); o.frequency.exponentialRampToValueAtTime(60, t + 0.7); }
 }
@@ -657,8 +659,8 @@ function pushSeg(g, seg){
   g.segs.push(seg);
   if (seg.goal) { seg.jn = { type:'up', done:true }; return; }
   if (seg.slide != null) addNote(g, seg, seg.slideTo != null ? { type:'dhold', s:seg.slide, t:seg.slideTo } : { type:'down', s:seg.slide, t:seg.slide });
-  if (seg.kind === 'hold') addNote(g, seg, { type:'hold', s:seg.T - seg.h, t:seg.T });
-  else addNote(g, seg, { type:'up', s:seg.T, t:seg.T });
+  if (seg.kind === 'hold') addNote(g, seg, { type:'hold', s:seg.T - seg.h, t:seg.T, cr:!!seg.crumble });
+  else addNote(g, seg, { type:'up', s:seg.T, t:seg.T, cr:!!seg.crumble });
   if (seg.kind === 'wall') addNote(g, seg, { type:'right', s:seg.T + seg.air, t:seg.T + seg.air });
   if (seg.shaft) for (const k of seg.shaft.kicks) addNote(g, seg, { type:k.dir, s:k.t, t:k.t });
 }
@@ -722,7 +724,9 @@ function genSeg(g){
     if (d > 0.25 && r() < 0.35) slideTo = slide + pick(r, [1, 1.5, 2]);   // a long duct: hold ↓ through it
     ground = Math.max(ground, off + (slideTo != null ? slideTo - slide : 0) + 1.5 + h);   // first action after the pipe is ≥ 1.5 beats later
   }
-  pushSeg(g, { L, T: L + ground, y, kind, h, air, idx: n, slide, slideTo, face, faceX, ox });
+  // crumbling roof: about 1 in 10 roofs you stand on for 1.5+ beats (not in quiet passages)
+  const crumble = !calm && ground >= 1.5 && r() < 0.1;
+  pushSeg(g, { L, T: L + ground, y, kind, h, air, idx: n, slide, slideTo, face, faceX, ox, crumble });
 }
 function ensureChart(g, b){ if (g.stage.chart) return; while (g.segs[g.segs.length - 1].T < b + 40) genSeg(g); }
 
@@ -1099,6 +1103,19 @@ function update(g, dt){
   const seg = g.segs[g.cur];
   if (g.demo || g.auto) { autoplay(g, b, seg); if (g.slideHold && b >= g.slideHold.t) { g.slideHold.done = true; g.slideHold = null; g.slideEnd = b + 0.15; } }
   const alive = g.mode !== 'fall' && g.mode !== 'crash';
+  if (seg.crumble && b >= seg.L && b < seg.T && (g.mode === 'ground' || g.mode === 'charge' || g.mode === 'slide')) {
+    const st = Math.floor(b - seg.L);
+    if (st !== g.crackStage || g.crackSeg !== seg) { g.crackStage = st; g.crackSeg = seg; sfx('crack'); }
+  }
+  for (let i = Math.max(0, g.cur - 2); i <= g.cur; i++) {
+    const s2 = g.segs[i];
+    if (s2.crumble && !s2.collapsed && b >= s2.T + 0.05) {
+      s2.collapsed = true;
+      const ex = s2.T * PPB + 10 - (s2.ox || 0) - CRUMBLE_W / 2;
+      for (let k = 0; k < 14; k++) g.parts.push({ x:ex + (Math.random() - .5) * CRUMBLE_W, y:s2.y + Math.random() * 20, vx:(Math.random() - .5) * 140, vy:-40 + Math.random() * 120, life:0, max:.6 + Math.random() * .5, color:V('#8a8078'), size:2 + Math.random() * 4 });
+      sfx('crumble');
+    }
+  }
   const dn0 = seg.dn;
   if (alive && dn0 && !dn0.done) {
     if (dn0.type === 'down' && b > dn0.t + wB) crash(g);
@@ -1293,6 +1310,44 @@ function drawPipe(x1, x2, top, done){
   for (let sx = x1 - 24; sx < x2; sx += 18) { ctx.beginPath(); ctx.moveTo(sx, top - 32); ctx.lineTo(sx + 9, top - 32); ctx.lineTo(sx + 21, top - 56); ctx.lineTo(sx + 12, top - 56); ctx.fill(); }
   ctx.restore();
 }
+const CRUMBLE_W = 70, CRUMBLE_H = 44;   // the corner block at the takeoff edge that cracks and falls
+function drawCrumble(g, s, i, x1, x2, top){
+  const b = g.beat, onRoof = g.cur === i && b >= s.L && b < s.T + 0.05 && g.mode !== 'air';
+  const span = Math.max(1, Math.ceil(s.T - s.L - 1e-6)), stage = onRoof || b >= s.T ? clamp(Math.floor(b - s.L) + 1, 1, span) : 0;
+  const cx = Math.max(x1, x2 - CRUMBLE_W), roof = V('#4a4450'), rim = V('#958a80'), stain = 'rgba(0,0,0,.25)';   // weathered concrete, lighter than other roofs
+  // old concrete: lighter slab with stains and patch marks
+  ctx.fillStyle = roof; ctx.fillRect(x1, top, cx - x1, CRUMBLE_H);
+  ctx.fillStyle = rim; ctx.fillRect(x1, top, cx - x1, 6);
+  ctx.fillStyle = stain;
+  for (let k = 0; k < 4; k++) { const sx = x1 + hash(i, 40 + k, 1) * Math.max(0, cx - x1 - 30); ctx.fillRect(sx, top + 8 + hash(i, 50 + k, 1) * 20, 14 + hash(i, 60 + k, 1) * 24, 4); }
+  // the corner block: shaking on the last beat, falling once you have jumped
+  let ox = 0, oy = 0, rot = 0, alpha = 1;
+  if (b >= s.T) { const t = (b - s.T) * g.spb; oy = 900 * t * t + 30 * t; rot = 0.8 * t; alpha = Math.max(0, 1 - t * 1.2); }
+  else if (onRoof && s.T - b <= 1 && !REDUCED) ox = (hash(Math.floor(performance.now() / 33), i, 3) - 0.5) * 5;
+  if (alpha > 0) {
+    ctx.save(); ctx.globalAlpha = alpha; ctx.translate(cx + CRUMBLE_W / 2 + ox, top + CRUMBLE_H / 2 + oy); ctx.rotate(rot);
+    ctx.fillStyle = roof; ctx.fillRect(-CRUMBLE_W / 2, -CRUMBLE_H / 2, x2 - cx, CRUMBLE_H);
+    ctx.fillStyle = rim; ctx.fillRect(-CRUMBLE_W / 2, -CRUMBLE_H / 2, x2 - cx, 6);
+    ctx.restore();
+  }
+  // cracks: one more branch every beat you stand here, running from the block's seam
+  if (stage > 0 && b < s.T + 0.4) {
+    ctx.save(); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    for (let st = 0; st < stage; st++) {
+      // each beat adds a crack starting a little further from the edge, so the count is readable
+      const pts = []; let px = cx + ox * 0.5 - st * 12 + (hash(i, st, 9) - 0.5) * 6, py = top + 1;
+      pts.push([px, py]);
+      const len = 3 + st;   // later cracks run further
+      for (let k = 0; k < len; k++) { px += (hash(i, st, k) - 0.5) * 12; py += 5 + hash(i, k, st) * 5; pts.push([px, py]); }
+      for (const [col, lw, dx] of [['rgba(255,240,220,.35)', 3.2, 1], ['rgba(12,8,16,.95)', 2.2, 0]]) {   // light edge under a dark line reads as a groove
+        ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.beginPath();
+        pts.forEach(([x, y], j) => j ? ctx.lineTo(x + dx, y + dx) : ctx.moveTo(x + dx, y + dx)); ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+  return b >= s.T ? cx : x2;   // where the roof's top edge now ends
+}
 function drawPlatforms(g){
   const pulse = REDUCED ? 0.3 : Math.exp(-frac(g.beat) * 5);
   for (let i = Math.max(0, g.cur - 3); i < g.segs.length; i++) {
@@ -1300,18 +1355,21 @@ function drawPlatforms(g){
     const x1 = s.faceX != null ? s.faceX - g.camX : (s.face != null ? s.face * PPB : s.L * PPB - 10) - o - g.camX, x2 = s.T * PPB + 10 - o - g.camX, top = s.y - g.camY;
     if (x1 > VW + 20) break;
     if (x2 < -20) continue;
-    const th = themeNow(g);
-    ctx.fillStyle = th.roof; ctx.fillRect(x1, top, x2 - x1, VH - top + 40);
-    for (let wx = x1 + 14, c = 0; wx < x2 - 14; wx += 24, c++) for (let wy = top + 30, r = 0; wy < VH + 20; wy += 34, r++) {
+    const th = themeNow(g), cr = s.crumble;
+    // a crumbling roof's top slab is drawn by drawCrumble, so its corner block can fall away and leave a gap
+    ctx.fillStyle = th.roof; ctx.fillRect(x1, cr ? top + CRUMBLE_H : top, x2 - x1, VH - top + 40);
+    for (let wx = x1 + 14, c = 0; wx < x2 - 14; wx += 24, c++) for (let wy = top + (cr ? CRUMBLE_H + 10 : 30), r = 0; wy < VH + 20; wy += 34, r++) {
       const h = hash(i, c, r);
       if (h < 0.22) { ctx.fillStyle = h < 0.06 ? 'rgba(95,225,217,.28)' : `rgba(${th.win},.22)`; ctx.fillRect(wx, wy, 9, 14); }
       if (SET.windows && g.flowVis > 0.02 && h < 0.4 && ((Math.floor(g.beat) + r) & 1)) { ctx.fillStyle = h < 0.2 ? C.teal : C.amber; ctx.globalAlpha = g.flowVis * (0.15 + 0.45 * pulse); ctx.fillRect(wx, wy, 9, 14); ctx.globalAlpha = 1; }
     }
-    ctx.fillStyle = th.rim; ctx.fillRect(x1, top, x2 - x1, 6);
+    let topEnd = x2;   // a crumbling roof loses its corner block after you jump
+    if (cr) topEnd = drawCrumble(g, s, i, x1, x2, top);
+    else { ctx.fillStyle = th.rim; ctx.fillRect(x1, top, x2 - x1, 6); }
     const edge = NOTE_COLOR[s.jn.type];
     ctx.fillStyle = edge;
-    ctx.globalAlpha = 0.12 + 0.18 * pulse; ctx.fillRect(x1, top - 5, x2 - x1, 10);   // glow band (cheap stand-in for a blur)
-    ctx.globalAlpha = 0.55 + 0.45 * pulse; ctx.fillRect(x1, top - 1, x2 - x1, 2); ctx.globalAlpha = 1;
+    ctx.globalAlpha = 0.12 + 0.18 * pulse; ctx.fillRect(x1, top - 5, topEnd - x1, 10);   // glow band (cheap stand-in for a blur)
+    ctx.globalAlpha = 0.55 + 0.45 * pulse; ctx.fillRect(x1, top - 1, topEnd - x1, 2); ctx.globalAlpha = 1;
     // wall face to kick off: lime chevrons where the runner touches
     if (s.face != null && s.faceX == null) {
       ctx.fillStyle = C.lime; ctx.globalAlpha = 0.5 + 0.5 * pulse;
@@ -1332,7 +1390,7 @@ function drawPlatforms(g){
       ctx.fillStyle = C.teal; ctx.beginPath(); ctx.moveTo(zs, top - 18); ctx.lineTo(zs + 6, top - 10); ctx.lineTo(zs - 6, top - 10); ctx.fill();
     }
     const tx = s.T * PPB - o - g.camX;
-    ctx.fillStyle = edge; ctx.fillRect(tx - 1, top - 14, 2, 14);
+    if (!(cr && g.beat >= s.T)) { ctx.fillStyle = edge; ctx.fillRect(tx - 1, top - 14, 2, 14); }
   }
   // wall-jump shafts go on top so their kick marks sit over the building faces
   for (let i = Math.max(0, g.cur - 3); i < g.segs.length; i++) { const s = g.segs[i]; if (s.shaft) drawShaft(g, s, pulse); }
@@ -2102,7 +2160,8 @@ function buildChart(input, seed){
     if (shaftTimes) makeShaft(seg, shaftTimes);
     g.segs.push(seg);
     if (slide) addNote(g, seg, { type:slide.type, s:slide.s, t:slide.t });
-    addNote(g, seg, { type:n.type, s:n.s, t:n.t });
+    addNote(g, seg, { type:n.type, s:n.s, t:n.t, cr:!!n.cr });
+    seg.crumble = !!n.cr;
     if (kn) addNote(g, seg, { type:'right', s:kn.t, t:kn.t });
     if (seg.shaft) for (const k of seg.shaft.kicks) addNote(g, seg, { type:k.dir, s:k.t, t:k.t });
     face = kind === 'wall' ? T + air : null;
@@ -2156,7 +2215,7 @@ function autoNotes(rec, buffer){
   const song = songOf(rec, buffer);
   const g = makeGame({ id:'gen', song, bpm:rec.bpm, diff:0, seed:rec.seed }, true);
   ensureChart(g, song.endBeat);
-  return g.notes.filter(n => n.t < song.endBeat).map(n => ({ type:n.type, s:n.s, t:n.t }));
+  return g.notes.filter(n => n.t < song.endBeat).map(n => n.cr ? { type:n.type, s:n.s, t:n.t, cr:true } : { type:n.type, s:n.s, t:n.t });
 }
 const fmtTime = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 function renderMine(msg){
@@ -2300,8 +2359,8 @@ function renderShared(msg){
   }).join('') : '';
   $('sortNew').classList.toggle('on', SHARE.sort === 'new'); $('sortPop').classList.toggle('on', SHARE.sort === 'pop');
 }
-const notesFromRows = rows => rows.map(a => ({ type:a[0], s:+a[1], t:+(a[2] != null ? a[2] : a[1]) })).filter(n => ['up','hold','down','dhold','right','left'].includes(n.type) && isFinite(n.s) && isFinite(n.t) && n.s >= 0);
-const notesToRows = ns => ns.map(n => isLong(n) ? [n.type, n.s, n.t] : [n.type, n.s]);
+const notesFromRows = rows => rows.map(a => ({ type:a[0], s:+a[1], t:+(a[2] != null ? a[2] : a[1]), cr:a[3] === 'cr' })).filter(n => ['up','hold','down','dhold','right','left'].includes(n.type) && isFinite(n.s) && isFinite(n.t) && n.s >= 0);
+const notesToRows = ns => ns.map(n => n.cr ? [n.type, n.s, n.t, 'cr'] : isLong(n) ? [n.type, n.s, n.t] : [n.type, n.s]);   // 'cr' = this jump leaves a crumbling roof
 $('sortNew').addEventListener('click', () => { SHARE.sort = 'new'; loadShared(); });
 $('sortPop').addEventListener('click', () => { SHARE.sort = 'pop'; loadShared(); });
 $('sharedReload').addEventListener('click', loadShared);
@@ -2458,7 +2517,7 @@ function edUndo(redo){
 }
 function edSave(now){
   clearTimeout(ED.saveTimer);
-  const go = () => { ED.rec.notes = ED.notes.map(n => ({ type:n.type, s:n.s, t:n.t })); dbPut(ED.rec).then(() => $('edSaved').textContent = dbOk ? '自動保存済み' : '保存できません（このブラウザ）'); };
+  const go = () => { ED.rec.notes = ED.notes.map(n => n.cr ? { type:n.type, s:n.s, t:n.t, cr:true } : { type:n.type, s:n.s, t:n.t }); dbPut(ED.rec).then(() => $('edSaved').textContent = dbOk ? '自動保存済み' : '保存できません（このブラウザ）'); };
   if (now) go(); else { $('edSaved').textContent = '保存中…'; ED.saveTimer = setTimeout(go, 600); }
 }
 const near = (a, b) => Math.abs(a - b) < 0.01;
@@ -2565,6 +2624,12 @@ function edDraw(){
       const x = edX(n.s); c.fillStyle = col; c.beginPath(); c.arc(x, y, rad, 0, Math.PI * 2); c.fill();
       edArrow(c, x, y, n.type, rad * 0.5);
     }
+    if (n.cr) {   // crack badge: this jump leaves a crumbling roof
+      const bx = edX(n.t) + rad * 0.7, by = y - rad * 0.9;
+      c.save(); c.fillStyle = '#2c2732'; c.strokeStyle = C.ink; c.lineWidth = 1.5;
+      c.beginPath(); c.arc(bx, by, 7, 0, Math.PI * 2); c.fill(); c.stroke();
+      c.beginPath(); c.moveTo(bx - 2, by - 5); c.lineTo(bx + 1, by - 1); c.lineTo(bx - 2, by + 1); c.lineTo(bx + 2, by + 5); c.stroke(); c.restore();
+    }
   }
   // selection: outline the chosen notes, and the box being dragged
   if (ED.sel.size) {
@@ -2605,6 +2670,7 @@ function edNoteAt(h){
 function edSelInfo(){
   const n = ED.sel.size, has = !!(ED.clip && ED.clip.notes.length);
   for (const id of ['edCopy', 'edCut', 'edDup', 'edDelSel']) $(id).disabled = !n;
+  $('edCrumble').disabled = ![...ED.sel].some(x => x.type === 'up' || x.type === 'hold');
   $('edPaste').disabled = !has;
   $('edToolPen').classList.toggle('on', ED.tool === 'pen'); $('edToolSel').classList.toggle('on', ED.tool === 'select');
   ecv.classList.toggle('selecting', ED.tool === 'select');
@@ -2614,7 +2680,7 @@ function edSelInfo(){
 function edCopy(cut){
   if (!ED.sel.size) return edStatus('先にノーツを選んでください（「選ぶ」でドラッグ、または Shift＋ドラッグ）。');
   const list = [...ED.sel], base = Math.min(...list.map(n => n.s)), end = Math.max(...list.map(n => n.t));
-  ED.clip = { notes:list.map(n => ({ type:n.type, s:n.s - base, t:n.t - base })), len:Math.floor(end - base + 1e-6) + 1 };
+  ED.clip = { notes:list.map(n => ({ type:n.type, s:n.s - base, t:n.t - base, cr:!!n.cr })), len:Math.floor(end - base + 1e-6) + 1 };
   store.set('rb-clip', ED.clip);
   if (cut) { edChange(() => { ED.notes = ED.notes.filter(n => !ED.sel.has(n)); }); ED.sel.clear(); }
   edSelInfo();
@@ -2623,7 +2689,7 @@ function edCopy(cut){
 function edPasteAt(base, label){
   if (!ED.clip || !ED.clip.notes.length) return edStatus('コピーしたノーツがありません。');
   base = Math.max(0, snapB(base));
-  const added = ED.clip.notes.map(n => ({ type:n.type, s:base + n.s, t:base + n.t }));
+  const added = ED.clip.notes.map(n => n.cr ? { type:n.type, s:base + n.s, t:base + n.t, cr:true } : { type:n.type, s:base + n.s, t:base + n.t });
   edChange(() => { for (const n of added) clearAt(n.s, isLong(n) ? n.t : null); ED.notes.push(...added); });
   ED.sel = new Set(added);
   ED.cursor = base + ED.clip.len;
@@ -2655,6 +2721,12 @@ $('edCut').addEventListener('click', () => edCopy(true));
 $('edPaste').addEventListener('click', edPaste);
 $('edDup').addEventListener('click', edDuplicate);
 $('edDelSel').addEventListener('click', edDeleteSel);
+$('edCrumble').addEventListener('click', () => {
+  const jumps = [...ED.sel].filter(x => x.type === 'up' || x.type === 'hold'); if (!jumps.length) return;
+  const on = !jumps.every(x => x.cr);
+  edChange(() => { for (const x of jumps) { if (on) x.cr = true; else delete x.cr; } });
+  edStatus(on ? `${jumps.length} 個のジャンプで跳ぶ屋上を「崩れる屋上」にしました。` : `${jumps.length} 個の「崩れる屋上」を元に戻しました。`);
+});
 function edHit(e){
   const r = ecv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
   const rowTop = RULER + STRIP, rowH = Math.max(30, (ED.H - rowTop - 6) / ROWS.length);
@@ -2804,7 +2876,7 @@ function backToEditor(){
 // chart text export / import
 $('edJson').addEventListener('click', () => {
   const r = ED.rec;
-  $('jsonText').value = JSON.stringify({ format:'rooftop-beat-chart', version:2, title:r.title, bpm:r.bpm, firstBeatMs:Math.round(r.phase * 1000), notes:ED.notes.map(n => isLong(n) ? [n.type, n.s, n.t] : [n.type, n.s]) });
+  $('jsonText').value = JSON.stringify({ format:'rooftop-beat-chart', version:2, title:r.title, bpm:r.bpm, firstBeatMs:Math.round(r.phase * 1000), notes:notesToRows(ED.notes) });
   $('jsonMsg').textContent = ''; $('jsonDlg').hidden = false; $('jsonText').focus(); $('jsonText').select();
 });
 $('jsonCopy').addEventListener('click', () => {
@@ -2815,7 +2887,7 @@ $('jsonLoad').addEventListener('click', () => {
   try {
     const d = JSON.parse($('jsonText').value);
     if (!d || !Array.isArray(d.notes)) throw 0;
-    let notes = d.notes.map(a => ({ type:a[0], s:+a[1], t:+(a[2] != null ? a[2] : a[1]) })).filter(n => ROWS.some(r => r.type === n.type) && isFinite(n.s) && isFinite(n.t) && n.s >= 0);
+    let notes = notesFromRows(d.notes).filter(n => ROWS.some(r => r.type === n.type));
     if ((d.version || 1) < 2) notes = migrateKicks(notes);
     edChange(() => { ED.notes = notes; if (d.bpm >= 40 && d.bpm <= 300) ED.rec.bpm = +d.bpm; if (isFinite(d.firstBeatMs)) ED.rec.phase = d.firstBeatMs / 1000; });
     $('edBpm').value = ED.rec.bpm; $('edPhase').value = Math.round(ED.rec.phase * 1000);
