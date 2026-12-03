@@ -1596,7 +1596,9 @@ function drawWorldNotes(g){
     const n = g.notes[i]; if (n.done) continue;
     if (n.s - b > 8) break;
     const p = noteWorldPos(g, n), x = p.x - g.camX, y = p.y - g.camY, col = NOTE_COLOR[n.type];
-    if (x < -80 || x > VW + 80) continue;
+    // a long note is on screen if any part of it is: its start can arrive while its end is still off to the right
+    const xStart = isLong(n) ? n.s * PPB - (g.segs[n.seg].ox || 0) - g.camX : x;
+    if (x < -80 || xStart > VW + 80) continue;
     let ringAt = n.t;
     const ad = n.type === 'hold' ? 'up' : n.type === 'dhold' ? 'down' : n.type;
     if (isLong(n)) {
