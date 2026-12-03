@@ -422,13 +422,16 @@ function applyPalette(){   // swap the shared UI/note colours in place so every 
   if (typeof GRADE_COLOR !== 'undefined') Object.assign(GRADE_COLOR, { PERFECT:C.amber, GREAT:C.teal, GOOD:C.lilac });
 }
 const isLong = n => n.type === 'hold' || n.type === 'dhold';
+const edLong = n => isLong(n) || n.type === 'roll';   // in the editor a 受け身 runs from the beat the roof breaks (s) to the landing (t)
+const fixRoll = n => n.type === 'roll' && !(n.t > n.s) ? { ...n, s:n.t - 1 } : n;   // older charts stored only the landing beat
 const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const TOUCH = matchMedia('(pointer: coarse)').matches;
 const PPB = 180;                 // world px per beat; the runner always moves at one beat = PPB
 const WIN = { perfect:.045, great:.09, good:.13 };
 const WALL_H = 170;              // a wall-kick building is this much taller
 const CONTACT = 70;              // the runner touches the wall this far below its roof
-const ROLL_FALL = 1, DROP_H = 120;   // a breaking roof drops you DROP_H px over ROLL_FALL beats; ↓ on landing = roll
+const ROLL_FALL = 1, DROP_H = 120;   // a breaking roof drops you DROP_H px over ROLL_FALL beats (auto charts); ↓ on landing = roll
+const dropDepth = air => Math.round(DROP_H * Math.sqrt(clamp(air, 0.5, 4)));   // a longer fall lands deeper
 const KICK = 1;                  // beats from the kick to landing on the roof
 // wall-jump shaft: a gap between a billboard (left wall) and a tall building (right wall).
 // on the right wall press →, on the left wall press ←; each kick climbs SHAFT_RISE.
@@ -682,7 +685,7 @@ function genSeg(g){
   const preDrop = song ? song.drops.find(D => D - L > 3.5 && D - L <= 6.5) : undefined;
   let y, face = null;
   if (prev.kind === 'wall') { y = prev.y - WALL_H; face = prev.T + prev.air; }
-  else if (prev.kind === 'drop') y = prev.y + DROP_H;
+  else if (prev.kind === 'drop') y = prev.y + dropDepth(prev.air);
   else if (prev.shaft) y = prev.shaft.landY;
   else {
     let dy = prev.air <= 0.5 ? pick(r, [-30, 0, 30]) : prev.kind === 'hold' ? pick(r, [-110, -60, 0, 60]) : pick(r, [-70, -40, 0, 0, 40, 70]);
@@ -2222,14 +2225,14 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) setPa
 const floorQ = v => Math.floor(v * 4 + 1e-6) / 4;
 function stepY(r, y, prevKind, prevAir){
   if (prevKind === 'wall') return y - WALL_H;
-  if (prevKind === 'drop') return y + DROP_H;
+  if (prevKind === 'drop') return y + dropDepth(prevAir);
   let dy = prevAir <= 0.5 ? pick(r, [-30, 0, 30]) : prevKind === 'hold' ? pick(r, [-110, -60, 0, 60]) : pick(r, [-70, -40, 0, 0, 40, 70]);
   if (y < -60 && prevAir > 0.5) dy = Math.min(Math.abs(dy), 40) + 15;
   dy = Math.min(dy, 45 + 35 * prevAir);
   return Math.min(y + dy, 170);
 }
 function buildChart(input, seed){
-  const notes = input.slice().sort((a, b) => a.s - b.s || a.t - b.t);
+  const notes = input.map(fixRoll).sort((a, b) => a.s - b.s || a.t - b.t);
   const r = mulberry32(seed || 1), g = { segs:[], notes:[], typeCount:{} }, errors = [];
   const err = (n, msg) => errors.push({ n, msg });
   const used = new Set();
@@ -2246,9 +2249,10 @@ function buildChart(input, seed){
     }
     if (n.type === 'right') { err(n, '→の0.25〜1.5拍前に↑（壁へのジャンプ）が必要'); continue; }
     if (n.type === 'left') { err(n, '←は壁ジャンプの左の壁用。↑ → のあとに置く'); continue; }
-    const roll = n.type === 'roll', S0 = roll ? n.s - ROLL_FALL : n.s;   // a roll's roof breaks one beat before its ↓
+    const roll = n.type === 'roll', S0 = n.s;   // a roll: the roof breaks at s, ↓ on the landing at t
+    if (roll && (n.t - n.s < 0.5 - 1e-6 || n.t - n.s > 4 + 1e-6)) { err(n, '受け身の落ちる長さは0.5〜4拍'); continue; }
     const minS = slide ? slide.t + 0.75 : L + (prevKind === 'drop' ? 0.5 : 0.25);
-    if (S0 < minS - 1e-6) { err(n, roll ? '受け身は1拍前に屋上が抜ける。その前のノーツと間を空ける' : slide ? '↓のあとは0.75拍以上空ける' : prevKind === 'drop' ? '受け身から0.5拍以上あとに置く' : '着地から0.25拍以上あとに置く'); continue; }
+    if (S0 < minS - 1e-6) { err(n, roll ? '落ちる拍（▼）が前のノーツに近すぎる' : slide ? '↓のあとは0.75拍以上空ける' : prevKind === 'drop' ? '受け身から0.5拍以上あとに置く' : '着地から0.25拍以上あとに置く'); continue; }
     if (n.type === 'hold' && n.t - n.s < 0.5 - 1e-6) { err(n, '溜めは0.5拍以上'); continue; }
     const T = roll ? S0 : n.t;
     let kind = roll ? 'drop' : n.type === 'hold' ? 'hold' : 'tap', air, kn = null, j = nextAfter(i), shaftTimes = null;
@@ -2267,11 +2271,11 @@ function buildChart(input, seed){
       kind = 'shaft'; shaftTimes = chain.map(q => notes[q].t);
     }
     if (shaftTimes) air = 1;
-    else if (roll) air = ROLL_FALL;
+    else if (roll) air = n.t - n.s;
     else if (kind === 'tap' && j >= 0 && notes[j].type === 'right' && gapOk(T, notes[j].t)) {
       kind = 'wall'; kn = notes[j]; used.add(j); air = kn.t - T;
     } else {
-      const N = j >= 0 ? notes[j].s - (notes[j].type === 'roll' ? ROLL_FALL : 0) : T + 4;
+      const N = j >= 0 ? notes[j].s : T + 4;
       const gap = N - T;   // leave ~0.5 beat of roof before the next note when there is room, else 0.25
       air = kind === 'hold' ? clamp(floorQ(gap - 0.5), 1, 2.5) : gap >= 1 ? clamp(floorQ(gap - 0.5), 0.5, gap >= 3 ? 1.5 : 1) : Math.max(0.25, floorQ(gap - 0.25));
     }
@@ -2281,7 +2285,7 @@ function buildChart(input, seed){
     if (prevKind === 'drop' && idx > 0) seg.ceil = g.segs[g.segs.length - 1].y;
     g.segs.push(seg);
     if (slide) addNote(g, seg, { type:slide.type, s:slide.s, t:slide.t });
-    addNote(g, seg, roll ? { type:'roll', s:T, t:n.s } : { type:n.type, s:n.s, t:n.t, cr:!!n.cr });
+    addNote(g, seg, roll ? { type:'roll', s:n.s, t:n.t } : { type:n.type, s:n.s, t:n.t, cr:!!n.cr });
     seg.crumble = !!n.cr;
     if (kn) addNote(g, seg, { type:'right', s:kn.t, t:kn.t });
     if (seg.shaft) for (const k of seg.shaft.kicks) addNote(g, seg, { type:k.dir, s:k.t, t:k.t });
@@ -2337,7 +2341,7 @@ function autoNotes(rec, buffer){
   const song = songOf(rec, buffer);
   const g = makeGame({ id:'gen', song, bpm:rec.bpm, diff:0, seed:rec.seed }, true);
   ensureChart(g, song.endBeat);
-  return g.notes.filter(n => n.t < song.endBeat).map(n => n.type === 'roll' ? { type:'roll', s:n.t, t:n.t } : n.cr ? { type:n.type, s:n.s, t:n.t, cr:true } : { type:n.type, s:n.s, t:n.t });
+  return g.notes.filter(n => n.t < song.endBeat).map(n => n.cr ? { type:n.type, s:n.s, t:n.t, cr:true } : { type:n.type, s:n.s, t:n.t });
 }
 const fmtTime = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 function renderMine(msg){
@@ -2481,8 +2485,8 @@ function renderShared(msg){
   }).join('') : '';
   $('sortNew').classList.toggle('on', SHARE.sort === 'new'); $('sortPop').classList.toggle('on', SHARE.sort === 'pop');
 }
-const notesFromRows = rows => rows.map(a => ({ type:a[0], s:+a[1], t:+(a[2] != null ? a[2] : a[1]), cr:a[3] === 'cr' })).filter(n => ['up','hold','down','dhold','right','left','roll'].includes(n.type) && isFinite(n.s) && isFinite(n.t) && n.s >= 0);
-const notesToRows = ns => ns.map(n => n.cr ? [n.type, n.s, n.t, 'cr'] : isLong(n) ? [n.type, n.s, n.t] : [n.type, n.s]);   // 'cr' = this jump leaves a crumbling roof
+const notesFromRows = rows => rows.map(a => fixRoll({ type:a[0], s:+a[1], t:+(a[2] != null ? a[2] : a[1]), cr:a[3] === 'cr' })).filter(n => ['up','hold','down','dhold','right','left','roll'].includes(n.type) && isFinite(n.s) && isFinite(n.t) && n.s >= 0);
+const notesToRows = ns => ns.map(n => n.cr ? [n.type, n.s, n.t, 'cr'] : edLong(n) ? [n.type, n.s, n.t] : [n.type, n.s]);   // 'cr' = this jump leaves a crumbling roof
 $('sortNew').addEventListener('click', () => { SHARE.sort = 'new'; loadShared(); });
 $('sortPop').addEventListener('click', () => { SHARE.sort = 'pop'; loadShared(); });
 $('sharedReload').addEventListener('click', loadShared);
@@ -2605,7 +2609,7 @@ function edResize(){
 }
 function openEditor(rec, buffer, msg){
   stopSong(); G = null;
-  Object.assign(ED, { open:true, rec, buffer, notes: rec.notes.map(n => ({ ...n })), hist:[], redo:[], cursor:0, scroll:-2, sel:new Set(), box:null, moving:null });
+  Object.assign(ED, { open:true, rec, buffer, notes: rec.notes.map(n => fixRoll({ ...n })), hist:[], redo:[], cursor:0, scroll:-2, sel:new Set(), box:null, moving:null });
   $('menu').hidden = true; $('over').hidden = true; $('pause').hidden = true; $('pauseBtn').hidden = true; $('pad').hidden = true;
   $('editor').hidden = false;
   $('edTitle').value = rec.title; $('edBpm').value = rec.bpm; $('edPhase').value = Math.round(rec.phase * 1000);
@@ -2682,8 +2686,8 @@ function edSchedule(){
     if (t > ahead) break;
     if (t >= actx.currentTime - 0.02) {
       if ($('edClick').checked && b % 1 === 0) tone(t, 'square', b % 4 === 0 ? 1600 : 1100, 0.03, 0.08, ED.bus);
-      for (const n of ED.notes) if (near(n.t, b) || (isLong(n) && near(n.s, b))) {
-        const f = { up:880, hold:near(n.s, b) && !near(n.t, b) ? 520 : 1040, down:330, dhold:near(n.s, b) && !near(n.t, b) ? 260 : 400, right:1320, left:1180 }[n.type];
+      for (const n of ED.notes) if (near(n.t, b) || (edLong(n) && near(n.s, b))) {
+        const f = { up:880, hold:near(n.s, b) && !near(n.t, b) ? 520 : 1040, down:330, dhold:near(n.s, b) && !near(n.t, b) ? 260 : 400, right:1320, left:1180, roll:near(n.s, b) && !near(n.t, b) ? 220 : 300 }[n.type];
         tone(t, 'triangle', f, 0.09, ED.bad.has(n) ? 0.05 : 0.16, ED.bus);
       }
     }
@@ -2743,10 +2747,12 @@ function edDraw(){
       c.fillStyle = col; c.beginPath(); c.arc(xs, y, rad * 0.7, 0, Math.PI * 2); c.fill(); c.beginPath(); c.arc(xe2, y, rad, 0, Math.PI * 2); c.fill();
       edArrow(c, xe2, y, n.type === 'hold' ? 'up' : 'down', rad * 0.5);
     } else {
-      const x = edX(n.s); c.fillStyle = col;
-      if (n.type === 'roll') {   // dotted fall from one beat before, then the square 受け身 mark on the landing
-        c.save(); c.strokeStyle = col; c.globalAlpha = 0.6; c.setLineDash([3, 4]); c.lineWidth = 2; c.beginPath(); c.moveTo(edX(n.s - ROLL_FALL), y - rad); c.quadraticCurveTo(x - rad * 2, y, x - rad, y); c.stroke(); c.restore();
-        c.beginPath(); c.moveTo(edX(n.s - ROLL_FALL) - 5, y - rad - 4); c.lineTo(edX(n.s - ROLL_FALL) + 5, y - rad - 4); c.lineTo(edX(n.s - ROLL_FALL), y - rad + 3); c.fill();
+      const x = edX(n.type === 'roll' ? n.t : n.s); c.fillStyle = col;
+      if (n.type === 'roll') {   // ▼ on the beat the roof breaks (drag it to move), dotted fall, then the square 受け身 mark on the landing
+        const xs = edX(n.s), big = ED.rollEdit && ED.rollEdit.note === n ? 1.4 : 1;
+        c.save(); c.strokeStyle = col; c.globalAlpha = 0.7; c.setLineDash([3, 4]); c.lineWidth = 2; c.beginPath(); c.moveTo(xs, y - rad * 0.3); c.quadraticCurveTo(xs + (x - xs) * 0.2, y, x - rad, y); c.stroke(); c.restore();
+        c.beginPath(); c.moveTo(xs - 8 * big, y - rad); c.lineTo(xs + 8 * big, y - rad); c.lineTo(xs, y - rad + 11 * big); c.closePath(); c.fill();
+        c.strokeStyle = 'rgba(255,244,230,.7)'; c.lineWidth = 1.2; c.stroke();
         c.fillRect(x - rad, y - rad, rad * 2, rad * 2); edArrow(c, x, y - rad * 0.15, 'down', rad * 0.42); c.fillStyle = C.dark; c.fillRect(x - rad * 0.55, y + rad * 0.42, rad * 1.1, 2);
       } else { c.beginPath(); c.arc(x, y, rad, 0, Math.PI * 2); c.fill(); edArrow(c, x, y, n.type, rad * 0.5); }
     }
@@ -2763,7 +2769,7 @@ function edDraw(){
     for (const n of ED.sel) {
       if (n.t < b0 - 1 || n.s > b1 + 1) continue;
       const ri = ROWS.findIndex(r => r.type === n.type), y = rowTop + ri * rowH + rowH / 2, rad = Math.min(12, rowH * 0.3) + 4;
-      if (isLong(n)) { const xs = edX(n.s), xe2 = edX(n.t); c.strokeRect(xs - rad, y - rad, xe2 - xs + 2 * rad, 2 * rad); }
+      if (edLong(n)) { const xs = edX(n.s), xe2 = edX(n.t); c.strokeRect(xs - rad, y - rad, xe2 - xs + 2 * rad, 2 * rad); }
       else { c.beginPath(); c.arc(edX(n.s), y, rad, 0, Math.PI * 2); c.stroke(); }
     }
     c.restore();
@@ -2791,7 +2797,7 @@ function edArrow(c, x, y, dir, s){
 }
 function edNoteAt(h){
   const type = ROWS[h.ri].type, tol = Math.max(0.12, 14 / ED.ppb);
-  return ED.notes.find(n => n.type === type && (type === 'hold' || type === 'dhold' ? h.beat >= n.s - tol && h.beat <= n.t + tol : Math.abs(n.s - h.beat) <= tol));
+  return ED.notes.find(n => n.type === type && (type === 'hold' || type === 'dhold' || type === 'roll' ? h.beat >= n.s - tol && h.beat <= n.t + tol : Math.abs(n.s - h.beat) <= tol));
 }
 function edSelInfo(){
   const n = ED.sel.size, has = !!(ED.clip && ED.clip.notes.length);
@@ -2816,7 +2822,7 @@ function edPasteAt(base, label){
   if (!ED.clip || !ED.clip.notes.length) return edStatus('コピーしたノーツがありません。');
   base = Math.max(0, snapB(base));
   const added = ED.clip.notes.map(n => n.cr ? { type:n.type, s:base + n.s, t:base + n.t, cr:true } : { type:n.type, s:base + n.s, t:base + n.t });
-  edChange(() => { for (const n of added) clearAt(n.s, isLong(n) ? n.t : null); ED.notes.push(...added); });
+  edChange(() => { for (const n of added) clearAt(n.s, edLong(n) ? n.t : null); ED.notes.push(...added); });
   ED.sel = new Set(added);
   ED.cursor = base + ED.clip.len;
   if (edX(ED.cursor) > ED.W - 40 || edX(base) < GUT) ED.scroll = base - 2;
@@ -2880,6 +2886,15 @@ ecv.addEventListener('pointerdown', e => {
   }
   if (h.out) return;
   const type = ROWS[h.ri].type;
+  if (type === 'roll') {   // drag from the beat the roof breaks to the landing; grab an existing ▼ to move just the break
+    const tol = Math.max(0.15, 12 / ED.ppb);
+    const grab = ED.notes.find(n => n.type === 'roll' && Math.abs(h.beat - n.s) <= tol);
+    if (grab) { ED.rollEdit = { note:grab, s0:grab.s }; edStatus(`落ちる拍：${where(grab.s)}（着地まで ${grab.t - grab.s} 拍）— 左右にドラッグ`); return; }
+    const hit = ED.notes.find(n => n.type === 'roll' && h.q >= n.s - 0.01 && h.q <= n.t + 0.01);
+    if (hit) { edChange(() => { ED.notes = ED.notes.filter(n => n !== hit); }); return; }
+    ED.drag = { note:{ type, s:h.q, t:h.q + 1 } };
+    return;
+  }
   if (type === 'hold' || type === 'dhold') {
     const hit = ED.notes.find(n => n.type === type && h.q >= n.s - 0.01 && h.q <= n.t + 0.01);
     if (hit) { edChange(() => { ED.notes = ED.notes.filter(n => n !== hit); }); return; }
@@ -2892,7 +2907,11 @@ ecv.addEventListener('pointerdown', e => {
 ecv.addEventListener('pointermove', e => {
   const h = edHit(e);
   if (ED.scrub && h) { ED.cursor = h.q; const view = (ED.W - GUT) / ED.ppb; if (h.q > ED.scroll + view * 0.9 || h.q < ED.scroll + view * 0.05) ED.scroll = h.q - view * 0.5; return; }
-  if (ED.drag && h) { ED.drag.note.t = Math.max(ED.drag.note.s + 0.5, snapB(h.beat)); return; }
+  if (ED.rollEdit && h) {
+    const n = ED.rollEdit.note; n.s = Math.max(0, clamp(snapB(h.beat), n.t - 4, n.t - 0.5));
+    edStatus(`落ちる拍：${where(n.s)}（着地まで ${n.t - n.s} 拍）`); return;
+  }
+  if (ED.drag && h) { const d = ED.drag.note; d.t = Math.max(d.s + 0.5, snapB(h.beat)); if (d.type === 'roll') d.t = Math.min(d.t, d.s + 4); return; }
   if (ED.box && h) { ED.box.b1 = h.beat; ED.box.r1 = h.rf; return; }
   if (ED.moving && h) {
     const minS = Math.min(...[...ED.moving.orig.values()].map(o => o.s));
@@ -2905,7 +2924,11 @@ ecv.addEventListener('pointermove', e => {
 });
 const edUp = () => {
   if (ED.scrub) { ED.scrub = false; if (ED.resume) edPlay(); }
-  if (ED.drag) { const n = ED.drag.note; ED.drag = null; edChange(() => addNote2(n.type, n.s, n.t)); }
+  if (ED.rollEdit) {   // put the old beat back for a moment so undo remembers it
+    const { note, s0 } = ED.rollEdit, s1 = note.s; ED.rollEdit = null;
+    if (s1 !== s0) { note.s = s0; edChange(() => { note.s = s1; }); }
+  }
+  if (ED.drag) { const n = ED.drag.note; ED.drag = null; edChange(() => addNote2(n.type, n.s, n.t)); if (n.type === 'roll') edStatus('受け身：▼で屋上が抜けて、四角の拍に着地。▼をドラッグすると落ちる拍だけ動かせます。'); }
   if (ED.box) {
     const bx = ED.box; ED.box = null;
     const lo = Math.min(bx.b0, bx.b1), hi = Math.max(bx.b0, bx.b1), r0 = Math.floor(Math.min(bx.r0, bx.r1)), r1 = Math.floor(Math.max(bx.r0, bx.r1));
