@@ -430,6 +430,7 @@ const PPB = 180;                 // world px per beat; the runner always moves a
 const WIN = { perfect:.045, great:.09, good:.13 };
 const WALL_H = 170;              // a wall-kick building is this much taller
 const CONTACT = 70;              // the runner touches the wall this far below its roof
+const contactOf = wallSeg => Math.round(CONTACT * clamp((wallSeg.kick || 1) * 1.4, 0.57, 1));   // a quick kick touches nearer the top, so it has less to climb
 const ROLL_FALL = 1, DROP_H = 120;   // a breaking roof drops you DROP_H px over ROLL_FALL beats (auto charts); ↓ on landing = roll
 const dropDepth = air => Math.round(DROP_H * Math.sqrt(clamp(air, 0.5, 4)));   // a longer fall lands deeper
 const KICK = 1;                  // beats from the kick to landing on the roof
@@ -453,8 +454,9 @@ function makeShaft(seg, times, exit){   // exit: beats from the last kick to lan
   });
   const xR = Math.max(...kicks.filter(k => k.wall === 'R').map(k => k.panel));
   const xL = Math.min(edge, ...kicks.filter(k => k.wall === 'L').map(k => k.panel));
-  const last = kicks[kicks.length - 1], land = last.t + (exit || 1), landX = xR + 70;
-  seg.shaft = { xL, xR, kicks, land, fast:(exit || 1) < 1, landY: last.y - SHAFT_TOP, landX, oxNext: land * PPB - landX };
+  const last = kicks[kicks.length - 1], fast = (exit || 1) < 1, land = last.t + (exit || 1);
+  const landX = fast ? Math.min(xR + 70, last.x + 220 * exit) : xR + 70;   // ~220 px per beat, a little faster than running
+  seg.shaft = { xL, xR, kicks, land, fast, landY: last.y - (fast ? Math.round(SHAFT_TOP * Math.max(0.3, exit)) : SHAFT_TOP), landX, oxNext: land * PPB - landX };
   seg.air = land - seg.T;
 }
 /* Imported tracks. bpm/phase (first beat, s) and per-bar loudness were measured offline from each file.
@@ -667,7 +669,8 @@ function addNote(g, seg, n){
 }
 function pushSeg(g, seg){
   const pv = g.segs[g.segs.length - 1]; if (pv && pv.kind === 'drop') seg.ceil = pv.y;
-  if (pv && ((pv.kind === 'wall' && (pv.kick || KICK) < KICK) || (pv.shaft && pv.shaft.fast))) seg.float = true;   // the floor below a broken roof: drawn as the inside of that building
+  if (pv && ((pv.kind === 'wall' && (pv.kick || KICK) < KICK) || (pv.shaft && pv.shaft.fast))) seg.float = true;
+  if (pv && pv.shaft && pv.shaft.fast) seg.floatX = pv.shaft.landX - 16;   // the floor starts just behind where you land   // the floor below a broken roof: drawn as the inside of that building
   g.segs.push(seg);
   if (seg.goal) { seg.jn = { type:'up', done:true }; return; }
   for (const p of seg.pipes || []) addNote(g, seg, p.to != null ? { type:'dhold', s:p.s, t:p.to } : { type:'down', s:p.s, t:p.s });
@@ -968,7 +971,7 @@ function dust(g, n, color, spread, dir){
 function jump(g, seg){
   const nxt = g.segs[g.cur + 1];
   seg.jn.done = true; g.mode = 'air';
-  if (seg.kind === 'wall') g.arc = { kind:'towall', b0:seg.T, dur:seg.air, y0:seg.y, y1:nxt.y + CONTACT, peak:30 };
+  if (seg.kind === 'wall') g.arc = { kind:'towall', b0:seg.T, dur:seg.air, y0:seg.y, y1:nxt.y + contactOf(seg), peak:30 };
   else if (seg.shaft) { const k = seg.shaft.kicks[0]; g.ki = 0; g.arc = { kind:'toshaft', b0:seg.T, dur:k.t - seg.T, x0:seg.T * PPB - seg.ox, x1:k.x, y0:seg.y, y1:k.y, peak:34, eo:true }; }
   else g.arc = { kind:'jump', b0:seg.T, dur:seg.air, y0:seg.y, y1:nxt.y, peak:35 + 40 * seg.air, to:g.cur + 1, flip:seg.kind === 'hold' };
   if (g.flowOn && SET.tricks && g.arc.kind === 'jump' && !g.arc.flip && seg.air * g.spb >= 0.22) g.arc.trick = pick(Math.random, ['front', 'back', 'twist', 'front']);
@@ -978,14 +981,14 @@ function jump(g, seg){
 function wallKick(g){
   const seg = g.segs[g.cur];
   g.kickQueued = false; g.mode = 'air';
-  g.arc = { kind:'jump', b0:seg.kn.t, dur:seg.kick || KICK, y0:g.y, y1:g.segs[g.cur + 1].y, peak:42, to:g.cur + 1, kick:true };
+  g.arc = { kind:'jump', b0:seg.kn.t, dur:seg.kick || KICK, y0:g.y, y1:g.segs[g.cur + 1].y, peak:42 * Math.min(1, (seg.kick || KICK) * 1.5), eo:(seg.kick || KICK) < KICK, to:g.cur + 1, kick:true };
   sfx('kick'); dust(g, 10, C.lime, 160, -1);
 }
 function shaftKick(g){
   const seg = g.segs[g.cur], ks = seg.shaft.kicks, k = ks[g.ki];
   g.kickQueued = false; g.mode = 'air';
   if (g.ki < ks.length - 1) { const nk = ks[g.ki + 1]; g.arc = { kind:'shaftkick', b0:k.t, dur:nk.t - k.t, x0:k.x, x1:nk.x, y0:k.y, y1:nk.y, peak:46, kick:true, eo:true }; g.ki++; }
-  else g.arc = { kind:'jump', b0:k.t, dur:seg.shaft.land - k.t, x0:k.x, x1:seg.shaft.landX, y0:k.y, y1:g.segs[g.cur + 1].y, peak:40, to:g.cur + 1, kick:true };
+  else g.arc = { kind:'jump', b0:k.t, dur:seg.shaft.land - k.t, x0:k.x, x1:seg.shaft.landX, y0:k.y, y1:g.segs[g.cur + 1].y, peak:40 * Math.min(1, (seg.shaft.land - k.t) * 1.5), to:g.cur + 1, kick:true };
   sfx('kick'); dust(g, 9, NOTE_COLOR[k.dir], 150, k.wall === 'R' ? 1 : -1);
 }
 const inShaftFlight = g => g.segs[g.cur].shaft && (g.mode === 'cling' || (g.mode === 'air' && (g.arc.kind === 'toshaft' || g.arc.kind === 'shaftkick')));
@@ -1444,13 +1447,14 @@ function drawInside(g, s, pv, i, x1, x2, top, ceilTop, pulse){
   }
 }
 const FLOAT_GAP = 26;   // gap between a floating floor and the building under it
-function drawFloat(g, x1, x2, top, bodyTop, pulse){
-  const th = themeNow(g);
+function drawFloat(g, x1, x2, top, bodyTop, pulse, bx1){   // bx1: where the building under it starts (the floor may reach further left)
+  const th = themeNow(g), b0 = bx1 != null ? bx1 : x1;
   ctx.fillStyle = th.roof; ctx.fillRect(x1 - 4, top, x2 - x1 + 8, 12);   // the slab itself (the rim and glow band are drawn over it as usual)
   ctx.fillStyle = C.teal;   // hover light under the slab, beating with the music
-  ctx.globalAlpha = 0.18 + 0.25 * pulse; ctx.fillRect(x1 + 2, top + 12, x2 - x1 - 4, bodyTop - top - 12);
+  ctx.globalAlpha = 0.18 + 0.25 * pulse; ctx.fillRect(b0 + 2, top + 12, x2 - b0 - 4, bodyTop - top - 12);
+  if (b0 > x1 + 4) { ctx.globalAlpha = 0.12 + 0.12 * pulse; ctx.fillRect(x1, top + 12, b0 - x1, 14); }   // the part over the gap: a soft glow below, nothing holding it up
   ctx.globalAlpha = 0.7 + 0.3 * pulse; ctx.fillRect(x1 - 4, top + 11, x2 - x1 + 8, 2);
-  for (const tx of [x1 + 14, x2 - 20]) { ctx.globalAlpha = 0.35 + 0.4 * pulse; ctx.fillRect(tx, top + 12, 6, bodyTop - top - 14); }
+  for (const tx of [x1 + 14, x2 - 20]) { ctx.globalAlpha = 0.35 + 0.4 * pulse; ctx.fillRect(tx, top + 12, 6, (tx < b0 ? 18 : bodyTop - top - 14)); }
   ctx.globalAlpha = 1;
 }
 function drawPlatforms(g){
@@ -1467,7 +1471,8 @@ function drawPlatforms(g){
     // a crumbling roof's top slab is drawn by drawCrumble, so its corner block can fall away and leave a gap
     const fl = s.float, bodyTop = cr ? top + CRUMBLE_H : fl ? top + FLOAT_GAP : top;   // a floating floor hovers over its building
     ctx.fillStyle = th.roof; ctx.fillRect(x1, bodyTop, x2 - x1, VH - bodyTop + 40);
-    if (fl) drawFloat(g, x1, x2, top, bodyTop, pulse);
+    const sx1 = s.floatX != null ? Math.min(x1, s.floatX - g.camX) : x1;   // a floor reaching out over the shaft
+    if (fl) drawFloat(g, sx1, x2, top, bodyTop, pulse, x1);
     for (let wx = x1 + 14, c = 0; wx < x2 - 14; wx += 24, c++) for (let wy = bodyTop + (cr ? 10 : fl ? 20 : 30), r = 0; wy < VH + 20; wy += 34, r++) {
       const h = hash(i, c, r);
       if (h < 0.22) { ctx.fillStyle = h < 0.06 ? 'rgba(95,225,217,.28)' : `rgba(${th.win},.22)`; ctx.fillRect(wx, wy, 9, 14); }
@@ -1475,15 +1480,16 @@ function drawPlatforms(g){
     }
     let topEnd = x2;   // a crumbling roof loses its corner block after you jump
     if (cr) topEnd = drawCrumble(g, s, i, x1, x2, top);
-    else { ctx.fillStyle = th.rim; ctx.fillRect(x1, top, x2 - x1, 6); }
+    else { ctx.fillStyle = th.rim; ctx.fillRect(sx1, top, x2 - sx1, 6); }
     const edge = NOTE_COLOR[s.jn.type];
     ctx.fillStyle = edge;
-    ctx.globalAlpha = 0.12 + 0.18 * pulse; ctx.fillRect(x1, top - 5, topEnd - x1, 10);   // glow band (cheap stand-in for a blur)
-    ctx.globalAlpha = 0.55 + 0.45 * pulse; ctx.fillRect(x1, top - 1, topEnd - x1, 2); ctx.globalAlpha = 1;
+    ctx.globalAlpha = 0.12 + 0.18 * pulse; ctx.fillRect(sx1, top - 5, topEnd - sx1, 10);   // glow band (cheap stand-in for a blur)
+    ctx.globalAlpha = 0.55 + 0.45 * pulse; ctx.fillRect(sx1, top - 1, topEnd - sx1, 2); ctx.globalAlpha = 1;
     // wall face to kick off: lime chevrons where the runner touches
     if (s.face != null && s.faceX == null) {
       ctx.fillStyle = C.lime; ctx.globalAlpha = 0.5 + 0.5 * pulse;
-      for (let k = 0; k < 3; k++) { const cy = top + CONTACT - 26 + k * 14; ctx.beginPath(); ctx.moveTo(x1 + 3, cy); ctx.lineTo(x1 + 11, cy - 6); ctx.lineTo(x1 + 11, cy - 2); ctx.lineTo(x1 + 3, cy + 4); ctx.fill(); }
+      const c0 = Math.max(top + contactOf(g.segs[i - 1] || {}) - 26, s.float ? top + FLOAT_GAP + 4 : -1e9);
+      for (let k = 0; k < 3; k++) { const cy = c0 + k * 14; ctx.beginPath(); ctx.moveTo(x1 + 3, cy); ctx.lineTo(x1 + 11, cy - 6); ctx.lineTo(x1 + 11, cy - 2); ctx.lineTo(x1 + 3, cy + 4); ctx.fill(); }
       ctx.globalAlpha = 1;
       ctx.fillStyle = 'rgba(182,240,106,.5)'; ctx.fillRect(x1, top, 2, VH - top + 40);
     }
@@ -1764,7 +1770,7 @@ function rollTrail(x0, y0, x1, y1, col){   // dotted path from where the roof br
 function noteWorldPos(g, n){
   const s = g.segs[n.seg], o = s.ox || 0;
   if (s.shaft && (n.type === 'left' || n.type === 'right')) { const k = s.shaft.kicks.find(k => k.t === n.t); return { x:k.x + (k.wall === 'R' ? -16 : 16), y:k.y - 34 }; }
-  if (n.type === 'right' && s.kind === 'wall') return { x:n.t * PPB - o - 18, y:g.segs[n.seg + 1].y + CONTACT - 34 };
+  if (n.type === 'right' && s.kind === 'wall') return { x:n.t * PPB - o - 18, y:g.segs[n.seg + 1].y + contactOf(s) - 34 };
   if (n.type === 'down' || n.type === 'dhold') return { x:n.t * PPB - o, y:s.y - 16 };
   if (n.type === 'roll') return { x:n.t * PPB - o, y:g.segs[n.seg + 1].y - 16 };   // on the floor below, where you land
   return { x:n.t * PPB - o, y:s.y - 34 };
@@ -2314,6 +2320,7 @@ function buildChart(input, seed){
     }
     if (prevKind === 'drop' && idx > 0) seg.ceil = g.segs[g.segs.length - 1].y;
     if ((prevKind === 'wall' && prevKick < KICK) || (prevShaft && prevShaft.fast)) seg.float = true;
+    if (prevShaft && prevShaft.fast) seg.floatX = prevShaft.landX - 16;
     if (kind === 'wall') seg.kick = kick;
     g.segs.push(seg);
     for (const sl of slides) addNote(g, seg, { type:sl.type, s:sl.s, t:sl.t });
@@ -2330,6 +2337,7 @@ function buildChart(input, seed){
   const goal = { L, T: L + 400, y, kind:'tap', h:0, air:1, idx, pipes: slides.map(sl => ({ s:sl.s, to:sl.type === 'dhold' ? sl.t : null })), face, faceX: prevShaft ? prevShaft.xR : null, ox, goal:true, jn:{ type:'up', done:true } };
   if (prevKind === 'drop' && idx > 0) goal.ceil = g.segs[g.segs.length - 1].y;
   if ((prevKind === 'wall' && prevKick < KICK) || (prevShaft && prevShaft.fast)) goal.float = true;
+  if (prevShaft && prevShaft.fast) goal.floatX = prevShaft.landX - 16;
   g.segs.push(goal);
   for (const sl of slides) addNote(g, goal, { type:sl.type, s:sl.s, t:sl.t });
   return { segs:g.segs, notes:g.notes, errors };
