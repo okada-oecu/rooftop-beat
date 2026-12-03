@@ -165,7 +165,7 @@ kbd{font:700 11px var(--mono);padding:2px 6px;border-radius:4px;border:1px solid
       <span class="key hold">↑</span><span><b>溜めジャンプ</b> … 長押しで溜めて、終わりの拍で離す。広い谷を越える</span>
       <span class="key down">↓</span><span><b>スライディング</b> … 配管の下をくぐる。押し忘れると激突</span>
       <span class="key right">→</span><span><b>壁キック</b> … 高いビルへ↑で跳び、壁に着いた拍で→。屋上へ駆け上がる。光る浮き床に乗ったらすぐ次の↑</span>
-      <span class="key left">←</span><span><b>壁ジャンプ</b> … 看板とビルの間へ↑で跳び、右の壁に着いたら →、左の壁に着いたら ← を交互に。マリオのように壁を蹴って登る</span>
+      <span class="key left">←</span><span><b>壁ジャンプ</b> … 看板とビルの間へ↑で跳び、右の壁に着いたら →、左の壁に着いたら ← を交互に。マリオのように壁を蹴って登る。光る浮き床に乗ったらすぐ次の↑</span>
       <span class="key roll">↓</span><span><b>受け身</b> … ヒビの入った屋上は決まった拍で抜け落ちる。下の階に着地した瞬間に↓。オレンジの四角が目印</span>
     </div>
     <div class="stages" id="stages"></div>
@@ -437,7 +437,7 @@ const KICK_FAST = 0.5;           // a quick kick lands on a floating floor, so �
 // wall-jump shaft: a gap between a billboard (left wall) and a tall building (right wall).
 // on the right wall press →, on the left wall press ←; each kick climbs SHAFT_RISE.
 const SHAFT_W = 150, SHAFT_FIRST = 40, SHAFT_RISE = 80, SHAFT_TOP = 70;
-function makeShaft(seg, times){
+function makeShaft(seg, times, exit){   // exit: beats from the last kick to landing (< 1 = a quick exit onto a floating floor)
   // Every hop's horizontal distance follows its own beat gap: 0.25 beat → 98 px … 1 beat → 180 px … 1.5 → 230 px.
   // Walls are placed hop by hop: right wall, then left wall f(gap) to its left, then right wall f(gap) to its right…
   // Left-wall contacts are billboard panels. The building's face is the right-most right wall; right contacts that
@@ -453,8 +453,8 @@ function makeShaft(seg, times){
   });
   const xR = Math.max(...kicks.filter(k => k.wall === 'R').map(k => k.panel));
   const xL = Math.min(edge, ...kicks.filter(k => k.wall === 'L').map(k => k.panel));
-  const last = kicks[kicks.length - 1], land = last.t + 1, landX = xR + 70;
-  seg.shaft = { xL, xR, kicks, land, landY: last.y - SHAFT_TOP, landX, oxNext: land * PPB - landX };
+  const last = kicks[kicks.length - 1], land = last.t + (exit || 1), landX = xR + 70;
+  seg.shaft = { xL, xR, kicks, land, fast:(exit || 1) < 1, landY: last.y - SHAFT_TOP, landX, oxNext: land * PPB - landX };
   seg.air = land - seg.T;
 }
 /* Imported tracks. bpm/phase (first beat, s) and per-bar loudness were measured offline from each file.
@@ -667,7 +667,7 @@ function addNote(g, seg, n){
 }
 function pushSeg(g, seg){
   const pv = g.segs[g.segs.length - 1]; if (pv && pv.kind === 'drop') seg.ceil = pv.y;
-  if (pv && pv.kind === 'wall' && (pv.kick || KICK) < KICK) seg.float = true;   // the floor below a broken roof: drawn as the inside of that building
+  if (pv && ((pv.kind === 'wall' && (pv.kick || KICK) < KICK) || (pv.shaft && pv.shaft.fast))) seg.float = true;   // the floor below a broken roof: drawn as the inside of that building
   g.segs.push(seg);
   if (seg.goal) { seg.jn = { type:'up', done:true }; return; }
   for (const p of seg.pipes || []) addNote(g, seg, p.to != null ? { type:'dhold', s:p.s, t:p.to } : { type:'down', s:p.s, t:p.s });
@@ -708,7 +708,7 @@ function genSeg(g){
   if (drop === undefined && preDrop === undefined && r() < pShaft) {
     const K = d > 0.45 && r() < 0.4 ? 4 : 2, T = L + pick(r, [1, 1, 2]);
     const seg = { L, T, y, kind:'shaft', h:0, air:1, idx:n, slide:null, face, faceX, ox };
-    makeShaft(seg, Array.from({ length:K }, (_, i) => T + 1 + i));
+    makeShaft(seg, Array.from({ length:K }, (_, i) => T + 1 + i), d > 0.3 && r() < 0.4 ? KICK_FAST : 1);
     pushSeg(g, seg);
     return;
   }
@@ -733,7 +733,7 @@ function genSeg(g){
   }
   const afterDrop = prev.kind === 'drop';
   let kick;
-  if (prev.kind === 'wall' && prev.kick < KICK) {   // landed on the floating floor: jump off it half a beat later
+  if ((prev.kind === 'wall' && prev.kick < KICK) || (prev.shaft && prev.shaft.fast)) {   // landed on the floating floor: jump off it half a beat later
     pushSeg(g, { L, T: L + 0.5, y, kind:'tap', h:0, air:pick(r, [1, 1, 1.5]), idx:n, face, faceX, ox });
     return;
   }
@@ -2277,7 +2277,7 @@ function buildChart(input, seed){
     const roll = n.type === 'roll', S0 = n.s;   // a roll: the roof breaks at s, ↓ on the landing at t
     if (roll && (n.t - n.s < 0.5 - 1e-6 || n.t - n.s > 4 + 1e-6)) { err(n, '受け身の落ちる長さは0.5〜4拍'); continue; }
     const slide = slides[slides.length - 1], minS = slide ? slide.t + 0.75 : L + (prevKind === 'drop' ? 0.5 : 0.25);
-    if (S0 < minS - 1e-6) { err(n, roll ? '落ちる拍（▼）が前のノーツに近すぎる' : slide ? '↓のあとは0.75拍以上空ける' : prevKind === 'drop' ? '受け身から0.5拍以上あとに置く' : prevKind === 'wall' ? '壁キック（→）から0.5拍以上あとに置く' : '着地から0.25拍以上あとに置く'); continue; }
+    if (S0 < minS - 1e-6) { err(n, roll ? '落ちる拍（▼）が前のノーツに近すぎる' : slide ? '↓のあとは0.75拍以上空ける' : prevKind === 'drop' ? '受け身から0.5拍以上あとに置く' : prevKind === 'wall' ? '壁キック（→）から0.5拍以上あとに置く' : prevKind === 'shaft' ? '壁ジャンプの最後の←から0.5拍以上あとに置く' : '着地から0.25拍以上あとに置く'); continue; }
     if (n.type === 'hold' && n.t - n.s < 0.5 - 1e-6) { err(n, '溜めは0.5拍以上'); continue; }
     const T = roll ? S0 : n.t;
     let kind = roll ? 'drop' : n.type === 'hold' ? 'hold' : 'tap', air, kick = KICK, kn = null, j = nextAfter(i), shaftTimes = null;
@@ -2308,9 +2308,12 @@ function buildChart(input, seed){
     }
     if (idx > 0) y = prevShaft ? prevShaft.landY : stepY(r, y, prevKind, prevAir);
     const seg = { L, T, y, kind, h: kind === 'hold' ? n.t - n.s : 0, air, idx, pipes: slides.map(sl => ({ s:sl.s, to:sl.type === 'dhold' ? sl.t : null })), face, faceX: prevShaft ? prevShaft.xR : null, ox };
-    if (shaftTimes) makeShaft(seg, shaftTimes);
+    if (shaftTimes) {   // ↑ soon after the last ←: a quick exit onto a floating floor
+      const jn = nextAfter(i), gapS = jn >= 0 ? notes[jn].s - shaftTimes[shaftTimes.length - 1] : 99;
+      makeShaft(seg, shaftTimes, gapS < 1.25 - 1e-6 ? Math.max(0.25, floorQ(gapS - 0.25)) : 1);
+    }
     if (prevKind === 'drop' && idx > 0) seg.ceil = g.segs[g.segs.length - 1].y;
-    if (prevKind === 'wall' && prevKick < KICK) seg.float = true;
+    if ((prevKind === 'wall' && prevKick < KICK) || (prevShaft && prevShaft.fast)) seg.float = true;
     if (kind === 'wall') seg.kick = kick;
     g.segs.push(seg);
     for (const sl of slides) addNote(g, seg, { type:sl.type, s:sl.s, t:sl.t });
@@ -2326,7 +2329,7 @@ function buildChart(input, seed){
   if (idx > 0) y = prevShaft ? prevShaft.landY : stepY(r, y, prevKind, prevAir);
   const goal = { L, T: L + 400, y, kind:'tap', h:0, air:1, idx, pipes: slides.map(sl => ({ s:sl.s, to:sl.type === 'dhold' ? sl.t : null })), face, faceX: prevShaft ? prevShaft.xR : null, ox, goal:true, jn:{ type:'up', done:true } };
   if (prevKind === 'drop' && idx > 0) goal.ceil = g.segs[g.segs.length - 1].y;
-  if (prevKind === 'wall' && prevKick < KICK) goal.float = true;
+  if ((prevKind === 'wall' && prevKick < KICK) || (prevShaft && prevShaft.fast)) goal.float = true;
   g.segs.push(goal);
   for (const sl of slides) addNote(g, goal, { type:sl.type, s:sl.s, t:sl.t });
   return { segs:g.segs, notes:g.notes, errors };
