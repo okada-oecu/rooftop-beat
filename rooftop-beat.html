@@ -164,7 +164,7 @@ kbd{font:700 11px var(--mono);padding:2px 6px;border-radius:4px;border:1px solid
       <span class="key up">↑</span><span><b>ジャンプ</b> … 屋上の端で拍に合わせて押す</span>
       <span class="key hold">↑</span><span><b>溜めジャンプ</b> … 長押しで溜めて、終わりの拍で離す。広い谷を越える</span>
       <span class="key down">↓</span><span><b>スライディング</b> … 配管の下をくぐる。押し忘れると激突</span>
-      <span class="key right">→</span><span><b>壁キック</b> … 高いビルへ↑で跳び、壁に着いた拍で→。屋上へ駆け上がる</span>
+      <span class="key right">→</span><span><b>壁キック</b> … 高いビルへ↑で跳び、壁に着いた拍で→。屋上へ駆け上がる。光る浮き床に乗ったらすぐ次の↑</span>
       <span class="key left">←</span><span><b>壁ジャンプ</b> … 看板とビルの間へ↑で跳び、右の壁に着いたら →、左の壁に着いたら ← を交互に。マリオのように壁を蹴って登る</span>
       <span class="key roll">↓</span><span><b>受け身</b> … ヒビの入った屋上は決まった拍で抜け落ちる。下の階に着地した瞬間に↓。オレンジの四角が目印</span>
     </div>
@@ -433,6 +433,7 @@ const CONTACT = 70;              // the runner touches the wall this far below i
 const ROLL_FALL = 1, DROP_H = 120;   // a breaking roof drops you DROP_H px over ROLL_FALL beats (auto charts); ↓ on landing = roll
 const dropDepth = air => Math.round(DROP_H * Math.sqrt(clamp(air, 0.5, 4)));   // a longer fall lands deeper
 const KICK = 1;                  // beats from the kick to landing on the roof
+const KICK_FAST = 0.5;           // a quick kick lands on a floating floor, so ↑ can follow → within about a beat
 // wall-jump shaft: a gap between a billboard (left wall) and a tall building (right wall).
 // on the right wall press →, on the left wall press ←; each kick climbs SHAFT_RISE.
 const SHAFT_W = 150, SHAFT_FIRST = 40, SHAFT_RISE = 80, SHAFT_TOP = 70;
@@ -656,18 +657,20 @@ setInterval(schedule, 25);
    A seg is one rooftop: you land at L, may slide under a pipe at `slide`,
    take off at T (tap or hold) and fly `air` beats. A 'wall' seg flies to the
    face of a taller building instead; → at T+air kicks up to its roof (KICK beats). */
+const dnOf = seg => seg.dns ? seg.dns.find(n => !n.done) || null : null;   // the next ↓ on this rooftop (a roof can have several pipes)
 function addNote(g, seg, n){
   n.seg = seg.idx; n.done = false;
   g.typeCount[n.type] = (g.typeCount[n.type] || 0) + 1; n.nth = g.typeCount[n.type];
   g.notes.push(n);
   if (seg.shaft && (n.type === 'left' || n.type === 'right')) seg.shaft.kicks.find(k => k.t === n.t).note = n;
-  else if (n.type === 'down' || n.type === 'dhold') seg.dn = n; else if (n.type === 'right') seg.kn = n; else seg.jn = n;
+  else if (n.type === 'down' || n.type === 'dhold') { (seg.dns || (seg.dns = [])).push(n); const p = (seg.pipes || []).find(p => p.s === n.s); if (p) p.note = n; } else if (n.type === 'right') seg.kn = n; else seg.jn = n;
 }
 function pushSeg(g, seg){
-  const pv = g.segs[g.segs.length - 1]; if (pv && pv.kind === 'drop') seg.ceil = pv.y;   // the floor below a broken roof: drawn as the inside of that building
+  const pv = g.segs[g.segs.length - 1]; if (pv && pv.kind === 'drop') seg.ceil = pv.y;
+  if (pv && pv.kind === 'wall' && (pv.kick || KICK) < KICK) seg.float = true;   // the floor below a broken roof: drawn as the inside of that building
   g.segs.push(seg);
   if (seg.goal) { seg.jn = { type:'up', done:true }; return; }
-  if (seg.slide != null) addNote(g, seg, seg.slideTo != null ? { type:'dhold', s:seg.slide, t:seg.slideTo } : { type:'down', s:seg.slide, t:seg.slide });
+  for (const p of seg.pipes || []) addNote(g, seg, p.to != null ? { type:'dhold', s:p.s, t:p.to } : { type:'down', s:p.s, t:p.s });
   if (seg.kind === 'drop') addNote(g, seg, { type:'roll', s:seg.T, t:seg.T + seg.air });   // the floor gives way at T; ↓ on landing
   else if (seg.kind === 'hold') addNote(g, seg, { type:'hold', s:seg.T - seg.h, t:seg.T, cr:!!seg.crumble });
   else addNote(g, seg, { type:'up', s:seg.T, t:seg.T, cr:!!seg.crumble });
@@ -676,7 +679,7 @@ function pushSeg(g, seg){
 }
 function genSeg(g){
   const r = g.rng, segs = g.segs, prev = segs[segs.length - 1], n = segs.length;
-  const L = prev.shaft ? prev.shaft.land : prev.T + prev.air + (prev.kind === 'wall' ? KICK : 0);
+  const L = prev.shaft ? prev.shaft.land : prev.T + prev.air + (prev.kind === 'wall' ? prev.kick || KICK : 0);
   const ox = prev.shaft ? prev.shaft.oxNext : prev.ox || 0, faceX = prev.shaft ? prev.shaft.xR : null;
   const song = g.stage.song, e = song ? songEnergy(song, L) : 0;
   const d = song ? clamp((e - 0.55) / 0.35, 0, 1) * song.maxD : Math.min(1, g.stage.diff + n / 140);
@@ -729,8 +732,13 @@ function genSeg(g){
     return;
   }
   const afterDrop = prev.kind === 'drop';
+  let kick;
+  if (prev.kind === 'wall' && prev.kick < KICK) {   // landed on the floating floor: jump off it half a beat later
+    pushSeg(g, { L, T: L + 0.5, y, kind:'tap', h:0, air:pick(r, [1, 1, 1.5]), idx:n, face, faceX, ox });
+    return;
+  }
   if (calm) { ground = pick(r, [1, 2, 2]); air = 1; }
-  else if (roll < pWall) { kind = 'wall'; ground = pick(r, [1, 1, 2]); air = 1; }
+  else if (roll < pWall) { kind = 'wall'; ground = pick(r, [1, 1, 2]); air = 1; if (d > 0.3 && r() < 0.4) kick = KICK_FAST; }
   else if (roll < pWall + pHold) {
     kind = 'hold'; h = (d > 0.4 && r() < 0.5) ? 2 : 1;
     ground = h + pick(r, [0.5, 1, 1]); air = pick(r, d > 0.5 ? [2, 2, 3] : [2]);
@@ -740,16 +748,18 @@ function genSeg(g){
     if (ground === 0.5 && air === 0.5 && d < 0.7) air = 1;
     if (afterDrop) ground = Math.max(ground, 1);
   }
-  let slide = null, slideTo = null;
+  let pipes = null;
   if (!calm && !afterDrop && n >= 3 && r() < 0.18 + 0.17 * d) {
-    const off = pick(r, [0.5, 1]);
-    slide = L + off;
-    if (d > 0.25 && r() < 0.35) slideTo = slide + pick(r, [1, 1.5, 2]);   // a long duct: hold ↓ through it
-    ground = Math.max(ground, off + (slideTo != null ? slideTo - slide : 0) + 1.5 + h);   // first action after the pipe is ≥ 1.5 beats later
+    const off = pick(r, [0.5, 1]), slide = L + off;
+    let slideTo = null, end = off;
+    if (d > 0.25 && r() < 0.35) { slideTo = slide + pick(r, [1, 1.5, 2]); end += slideTo - slide; }   // a long duct: hold ↓ through it
+    pipes = [{ s:slide, to:slideTo }];
+    if (slideTo == null && d > 0.4 && r() < 0.3) { pipes.push({ s:slide + 1, to:null }); end += 1; }   // a second pipe a beat later
+    ground = Math.max(ground, end + 1.5 + h);   // first action after the pipes is ≥ 1.5 beats later
   }
   // crumbling roof: about 1 in 10 roofs you stand on for 1.5+ beats (not in quiet passages)
   const crumble = !calm && ground >= 1.5 && r() < 0.1;
-  pushSeg(g, { L, T: L + ground, y, kind, h, air, idx: n, slide, slideTo, face, faceX, ox, crumble });
+  pushSeg(g, { L, T: L + ground, y, kind, h, air, idx: n, pipes, face, faceX, ox, crumble, kick });
 }
 function ensureChart(g, b){ if (g.stage.chart) return; while (g.segs[g.segs.length - 1].T < b + 40) genSeg(g); }
 
@@ -968,7 +978,7 @@ function jump(g, seg){
 function wallKick(g){
   const seg = g.segs[g.cur];
   g.kickQueued = false; g.mode = 'air';
-  g.arc = { kind:'jump', b0:seg.kn.t, dur:KICK, y0:g.y, y1:g.segs[g.cur + 1].y, peak:42, to:g.cur + 1, kick:true };
+  g.arc = { kind:'jump', b0:seg.kn.t, dur:seg.kick || KICK, y0:g.y, y1:g.segs[g.cur + 1].y, peak:42, to:g.cur + 1, kick:true };
   sfx('kick'); dust(g, 10, C.lime, 160, -1);
 }
 function shaftKick(g){
@@ -1027,7 +1037,7 @@ function pressAt(g, dir, b){
   // pressed in the air just before landing: if it is within the next roof's note window, keep it for the landing
   if ((dir === 'up' || dir === 'down') && g.mode === 'air' && g.arc.kind === 'jump') {
     const nx = g.segs[g.arc.to];
-    const tgt = dir === 'down' ? (nx.dn && !nx.dn.done ? nx.dn.s : null) : nx.goal ? null : nx.kind === 'hold' ? nx.T - nx.h : nx.T;
+    const nd = dnOf(nx), tgt = dir === 'down' ? (nd ? nd.s : null) : nx.goal ? null : nx.kind === 'hold' ? nx.T - nx.h : nx.T;
     if (tgt != null && Math.abs(b - tgt) * g.spb <= WIN.good) g.buffer = { dir, b };
     else playEmpty();
     return;
@@ -1059,8 +1069,8 @@ function pressAt(g, dir, b){
       else playEmpty();   // too early: nothing happens, press again on the landing
       return;
     }
-    if (g.mode !== 'ground') { playEmpty(); return; }
-    const dn = seg.dn;
+    if (g.mode !== 'ground' && !(g.mode === 'slide' && !g.slideHold)) { playEmpty(); return; }   // already sliding: ↓ again for the next pipe
+    const dn = dnOf(seg);
     if (dn && !dn.done && dn.type === 'dhold' && !dn.started) {
       const sec = (b - dn.s) * g.spb;
       if (Math.abs(sec) <= WIN.good) { judge(g, grade(sec), 0.5); dn.started = true; g.slideHold = dn; startSlide(g, b, Infinity); return; }
@@ -1123,11 +1133,13 @@ function releaseAt(g, b){
 }
 
 function autoplay(g, b, seg){
-  const dn = seg.dn, kn = seg.kn;
+  const dn = dnOf(seg), kn = seg.kn;
   if (g.roll && !g.roll.done && b >= g.roll.t) { g.roll.done = true; if (g.mode === 'ground') startRoll(g, b); else g.rollQueued = true; return; }
-  if (g.mode === 'ground') {
+  if (g.mode === 'ground' || (g.mode === 'slide' && !g.slideHold)) {
     if (dn && !dn.done && dn.type === 'dhold' && !dn.started && b >= dn.s) { dn.started = true; g.slideHold = dn; startSlide(g, b, Infinity); return; }
     if (dn && !dn.done && dn.type === 'down' && b >= dn.t) { dn.done = true; startSlide(g, b, dn.t + 0.6); return; }
+  }
+  if (g.mode === 'ground') {
     if (seg.kind === 'hold') { if (b >= seg.T - seg.h) { g.mode = 'charge'; g.chargeAt = b; } }
     else if (seg.kind !== 'drop' && b >= seg.T) jump(g, seg);
   } else if (g.mode === 'charge' && b >= seg.T) jump(g, seg);
@@ -1163,7 +1175,7 @@ function update(g, dt){
     }
   }
   if (alive && g.mode === 'ground' && g.roll && !g.roll.done && b > g.roll.t + wB) tumble(g);
-  const dn0 = seg.dn;
+  const dn0 = dnOf(seg);
   if (alive && g.mode !== 'crash' && dn0 && !dn0.done) {
     if (dn0.type === 'down' && b > dn0.t + wB) crash(g);
     else if (dn0.type === 'dhold') {
@@ -1431,6 +1443,16 @@ function drawInside(g, s, pv, i, x1, x2, top, ceilTop, pulse){
     ctx.restore();
   }
 }
+const FLOAT_GAP = 26;   // gap between a floating floor and the building under it
+function drawFloat(g, x1, x2, top, bodyTop, pulse){
+  const th = themeNow(g);
+  ctx.fillStyle = th.roof; ctx.fillRect(x1 - 4, top, x2 - x1 + 8, 12);   // the slab itself (the rim and glow band are drawn over it as usual)
+  ctx.fillStyle = C.teal;   // hover light under the slab, beating with the music
+  ctx.globalAlpha = 0.18 + 0.25 * pulse; ctx.fillRect(x1 + 2, top + 12, x2 - x1 - 4, bodyTop - top - 12);
+  ctx.globalAlpha = 0.7 + 0.3 * pulse; ctx.fillRect(x1 - 4, top + 11, x2 - x1 + 8, 2);
+  for (const tx of [x1 + 14, x2 - 20]) { ctx.globalAlpha = 0.35 + 0.4 * pulse; ctx.fillRect(tx, top + 12, 6, bodyTop - top - 14); }
+  ctx.globalAlpha = 1;
+}
 function drawPlatforms(g){
   const pulse = REDUCED ? 0.3 : Math.exp(-frac(g.beat) * 5);
   for (let i = Math.max(0, g.cur - 3); i < g.segs.length; i++) {
@@ -1443,8 +1465,10 @@ function drawPlatforms(g){
     const th = themeNow(g), cr = s.crumble;
     if (s.ceil != null && pv) drawInside(g, s, pv, i, x1, x2, top, s.ceil - g.camY, pulse);
     // a crumbling roof's top slab is drawn by drawCrumble, so its corner block can fall away and leave a gap
-    ctx.fillStyle = th.roof; ctx.fillRect(x1, cr ? top + CRUMBLE_H : top, x2 - x1, VH - top + 40);
-    for (let wx = x1 + 14, c = 0; wx < x2 - 14; wx += 24, c++) for (let wy = top + (cr ? CRUMBLE_H + 10 : 30), r = 0; wy < VH + 20; wy += 34, r++) {
+    const fl = s.float, bodyTop = cr ? top + CRUMBLE_H : fl ? top + FLOAT_GAP : top;   // a floating floor hovers over its building
+    ctx.fillStyle = th.roof; ctx.fillRect(x1, bodyTop, x2 - x1, VH - bodyTop + 40);
+    if (fl) drawFloat(g, x1, x2, top, bodyTop, pulse);
+    for (let wx = x1 + 14, c = 0; wx < x2 - 14; wx += 24, c++) for (let wy = bodyTop + (cr ? 10 : fl ? 20 : 30), r = 0; wy < VH + 20; wy += 34, r++) {
       const h = hash(i, c, r);
       if (h < 0.22) { ctx.fillStyle = h < 0.06 ? 'rgba(95,225,217,.28)' : `rgba(${th.win},.22)`; ctx.fillRect(wx, wy, 9, 14); }
       if (SET.windows && g.flowVis > 0.02 && h < 0.4 && ((Math.floor(g.beat) + r) & 1)) { ctx.fillStyle = h < 0.2 ? C.teal : C.amber; ctx.globalAlpha = g.flowVis * (0.15 + 0.45 * pulse); ctx.fillRect(wx, wy, 9, 14); ctx.globalAlpha = 1; }
@@ -1463,13 +1487,13 @@ function drawPlatforms(g){
       ctx.globalAlpha = 1;
       ctx.fillStyle = 'rgba(182,240,106,.5)'; ctx.fillRect(x1, top, 2, VH - top + 40);
     }
-    if (s.slide == null && x2 - x1 > 140 && hash(i, 7, 7) < 0.6) {
+    if (!(s.pipes && s.pipes.length) && x2 - x1 > 140 && hash(i, 7, 7) < 0.6) {
       const px = x1 + 30 + hash(i, 8, 8) * (x2 - x1 - 120);
       ctx.fillStyle = '#211a2c';
       if (hash(i, 9, 9) < 0.5) ctx.fillRect(px, top - 16, 26, 16);
       else { ctx.fillRect(px, top - 40, 3, 40); ctx.fillStyle = C.danger; ctx.globalAlpha = 0.5 + 0.5 * pulse; ctx.fillRect(px - 1, top - 44, 5, 4); ctx.globalAlpha = 1; }
     }
-    if (s.slide != null) drawPipe(s.slide * PPB - o - g.camX, (s.slideTo != null ? s.slideTo : s.slide + 0.5) * PPB - o - g.camX, top, s.dn.done);
+    for (const p of s.pipes || []) drawPipe(p.s * PPB - o - g.camX, (p.to != null ? p.to : p.s + 0.3) * PPB - o - g.camX, top, p.note && p.note.done);
     if (s.kind === 'hold') {
       const zs = (s.T - s.h) * PPB - o - g.camX, ze = s.T * PPB - o - g.camX;
       ctx.fillStyle = 'rgba(95,225,217,.16)'; ctx.fillRect(zs, top - 1, ze - zs, -10);
@@ -2237,25 +2261,26 @@ function buildChart(input, seed){
   const err = (n, msg) => errors.push({ n, msg });
   const used = new Set();
   const nextAfter = i => { for (let j = i + 1; j < notes.length; j++) if (!used.has(j)) return j; return -1; };
-  let L = -60, y = 0, face = null, prevAir = 1, prevKind = 'tap', slide = null, idx = 0, ox = 0, prevShaft = null;
+  let L = -60, y = 0, face = null, prevAir = 1, prevKind = 'tap', slides = [], idx = 0, ox = 0, prevShaft = null, prevKick = KICK;
   for (let i = 0; i < notes.length; i++) {
     if (used.has(i)) continue;
     const n = notes[i];
     if (n.type === 'down' || n.type === 'dhold') {
-      if (slide) { err(n, '1つの屋上に置ける↓は1つまで'); continue; }
-      if (n.s < L + (prevKind === 'drop' ? 0.75 : 0.25) - 1e-6) { err(n, prevKind === 'drop' ? '受け身から0.75拍以上あとに置く' : '着地から0.25拍以上あとに置く'); continue; }
+      const last = slides[slides.length - 1];
+      if (last && n.s < last.t + 0.5 - 1e-6) { err(n, '↓どうしは0.5拍以上空ける'); continue; }
+      if (!last && n.s < L + (prevKind === 'drop' ? 0.75 : 0.25) - 1e-6) { err(n, prevKind === 'drop' ? '受け身から0.75拍以上あとに置く' : '着地から0.25拍以上あとに置く'); continue; }
       if (n.type === 'dhold' && n.t - n.s < 0.5 - 1e-6) { err(n, '長スライドは0.5拍以上'); continue; }
-      slide = n; continue;
+      slides.push(n); continue;
     }
     if (n.type === 'right') { err(n, '→の0.25〜1.5拍前に↑（壁へのジャンプ）が必要'); continue; }
     if (n.type === 'left') { err(n, '←は壁ジャンプの左の壁用。↑ → のあとに置く'); continue; }
     const roll = n.type === 'roll', S0 = n.s;   // a roll: the roof breaks at s, ↓ on the landing at t
     if (roll && (n.t - n.s < 0.5 - 1e-6 || n.t - n.s > 4 + 1e-6)) { err(n, '受け身の落ちる長さは0.5〜4拍'); continue; }
-    const minS = slide ? slide.t + 0.75 : L + (prevKind === 'drop' ? 0.5 : 0.25);
-    if (S0 < minS - 1e-6) { err(n, roll ? '落ちる拍（▼）が前のノーツに近すぎる' : slide ? '↓のあとは0.75拍以上空ける' : prevKind === 'drop' ? '受け身から0.5拍以上あとに置く' : '着地から0.25拍以上あとに置く'); continue; }
+    const slide = slides[slides.length - 1], minS = slide ? slide.t + 0.75 : L + (prevKind === 'drop' ? 0.5 : 0.25);
+    if (S0 < minS - 1e-6) { err(n, roll ? '落ちる拍（▼）が前のノーツに近すぎる' : slide ? '↓のあとは0.75拍以上空ける' : prevKind === 'drop' ? '受け身から0.5拍以上あとに置く' : prevKind === 'wall' ? '壁キック（→）から0.5拍以上あとに置く' : '着地から0.25拍以上あとに置く'); continue; }
     if (n.type === 'hold' && n.t - n.s < 0.5 - 1e-6) { err(n, '溜めは0.5拍以上'); continue; }
     const T = roll ? S0 : n.t;
-    let kind = roll ? 'drop' : n.type === 'hold' ? 'hold' : 'tap', air, kn = null, j = nextAfter(i), shaftTimes = null;
+    let kind = roll ? 'drop' : n.type === 'hold' ? 'hold' : 'tap', air, kick = KICK, kn = null, j = nextAfter(i), shaftTimes = null;
     const gapOk = (a, b) => b - a >= 0.25 - 1e-6 && b - a <= 1.5 + 1e-6;
     const j2 = j >= 0 ? nextAfter(j) : -1;
     if (kind === 'tap' && j >= 0 && notes[j].type === 'right' && gapOk(T, notes[j].t) && j2 >= 0 && notes[j2].type === 'left' && gapOk(notes[j].t, notes[j2].t)) {
@@ -2274,31 +2299,36 @@ function buildChart(input, seed){
     else if (roll) air = n.t - n.s;
     else if (kind === 'tap' && j >= 0 && notes[j].type === 'right' && gapOk(T, notes[j].t)) {
       kind = 'wall'; kn = notes[j]; used.add(j); air = kn.t - T;
+      const jn = nextAfter(i), gapK = jn >= 0 ? notes[jn].s - kn.t : 99;   // ↑ soon after →: a quick kick onto a floating floor
+      kick = gapK < KICK + 0.25 - 1e-6 ? Math.max(0.25, floorQ(gapK - 0.25)) : KICK;
     } else {
       const N = j >= 0 ? notes[j].s : T + 4;
       const gap = N - T;   // leave ~0.5 beat of roof before the next note when there is room, else 0.25
       air = kind === 'hold' ? clamp(floorQ(gap - 0.5), 1, 2.5) : gap >= 1 ? clamp(floorQ(gap - 0.5), 0.5, gap >= 3 ? 1.5 : 1) : Math.max(0.25, floorQ(gap - 0.25));
     }
     if (idx > 0) y = prevShaft ? prevShaft.landY : stepY(r, y, prevKind, prevAir);
-    const seg = { L, T, y, kind, h: kind === 'hold' ? n.t - n.s : 0, air, idx, slide: slide ? slide.s : null, slideTo: slide && slide.type === 'dhold' ? slide.t : null, face, faceX: prevShaft ? prevShaft.xR : null, ox };
+    const seg = { L, T, y, kind, h: kind === 'hold' ? n.t - n.s : 0, air, idx, pipes: slides.map(sl => ({ s:sl.s, to:sl.type === 'dhold' ? sl.t : null })), face, faceX: prevShaft ? prevShaft.xR : null, ox };
     if (shaftTimes) makeShaft(seg, shaftTimes);
     if (prevKind === 'drop' && idx > 0) seg.ceil = g.segs[g.segs.length - 1].y;
+    if (prevKind === 'wall' && prevKick < KICK) seg.float = true;
+    if (kind === 'wall') seg.kick = kick;
     g.segs.push(seg);
-    if (slide) addNote(g, seg, { type:slide.type, s:slide.s, t:slide.t });
+    for (const sl of slides) addNote(g, seg, { type:sl.type, s:sl.s, t:sl.t });
     addNote(g, seg, roll ? { type:'roll', s:n.s, t:n.t } : { type:n.type, s:n.s, t:n.t, cr:!!n.cr });
     seg.crumble = !!n.cr;
     if (kn) addNote(g, seg, { type:'right', s:kn.t, t:kn.t });
     if (seg.shaft) for (const k of seg.shaft.kicks) addNote(g, seg, { type:k.dir, s:k.t, t:k.t });
     face = kind === 'wall' ? T + air : null;
-    L = seg.shaft ? seg.shaft.land : T + air + (kind === 'wall' ? KICK : 0); prevAir = air; prevKind = kind; slide = null; idx++;
+    L = seg.shaft ? seg.shaft.land : T + air + (kind === 'wall' ? kick : 0); prevKick = kind === 'wall' ? kick : KICK; prevAir = air; prevKind = kind; slides = []; idx++;
     if (seg.shaft) ox = seg.shaft.oxNext;
     prevShaft = seg.shaft || null;
   }
   if (idx > 0) y = prevShaft ? prevShaft.landY : stepY(r, y, prevKind, prevAir);
-  const goal = { L, T: L + 400, y, kind:'tap', h:0, air:1, idx, slide: slide ? slide.s : null, slideTo: slide && slide.type === 'dhold' ? slide.t : null, face, faceX: prevShaft ? prevShaft.xR : null, ox, goal:true, jn:{ type:'up', done:true } };
+  const goal = { L, T: L + 400, y, kind:'tap', h:0, air:1, idx, pipes: slides.map(sl => ({ s:sl.s, to:sl.type === 'dhold' ? sl.t : null })), face, faceX: prevShaft ? prevShaft.xR : null, ox, goal:true, jn:{ type:'up', done:true } };
   if (prevKind === 'drop' && idx > 0) goal.ceil = g.segs[g.segs.length - 1].y;
+  if (prevKind === 'wall' && prevKick < KICK) goal.float = true;
   g.segs.push(goal);
-  if (slide) addNote(g, goal, { type:slide.type, s:slide.s, t:slide.t });
+  for (const sl of slides) addNote(g, goal, { type:sl.type, s:sl.s, t:sl.t });
   return { segs:g.segs, notes:g.notes, errors };
 }
 
