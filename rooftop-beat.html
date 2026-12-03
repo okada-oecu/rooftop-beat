@@ -30,7 +30,7 @@ h2{font-size:clamp(30px,7vw,46px);line-height:1}
 .lede{margin:0;color:var(--muted);line-height:1.7;font-size:15px}
 .howto{display:grid;grid-template-columns:auto 1fr;gap:9px 12px;font-size:14px;line-height:1.5;align-items:baseline}
 .key{display:inline-grid;place-items:center;width:30px;height:24px;border-radius:5px;font:700 14px var(--mono);color:#1a0f08}
-.key.up{background:var(--amber)} .key.hold{background:var(--teal)} .key.down{background:var(--lilac)} .key.right{background:var(--lime)} .key.left{background:#ff8ad8}
+.key.up{background:var(--amber)} .key.hold{background:var(--teal)} .key.down{background:var(--lilac)} .key.right{background:var(--lime)} .key.left{background:#ff8ad8} .key.roll{background:#ff8a4c;border-radius:6px}
 .howto b{font-weight:700}
 .howto small{color:var(--muted);font-size:12px}
 kbd{font:700 11px var(--mono);padding:2px 6px;border-radius:4px;border:1px solid rgba(255,244,230,.3);background:rgba(255,244,230,.06);white-space:nowrap}
@@ -166,6 +166,7 @@ kbd{font:700 11px var(--mono);padding:2px 6px;border-radius:4px;border:1px solid
       <span class="key down">↓</span><span><b>スライディング</b> … 配管の下をくぐる。押し忘れると激突</span>
       <span class="key right">→</span><span><b>壁キック</b> … 高いビルへ↑で跳び、壁に着いた拍で→。屋上へ駆け上がる</span>
       <span class="key left">←</span><span><b>壁ジャンプ</b> … 看板とビルの間へ↑で跳び、右の壁に着いたら →、左の壁に着いたら ← を交互に。マリオのように壁を蹴って登る</span>
+      <span class="key roll">↓</span><span><b>受け身</b> … ヒビの入った屋上は決まった拍で抜け落ちる。下の階に着地した瞬間に↓。オレンジの四角が目印</span>
     </div>
     <div class="stages" id="stages"></div>
     <section class="mine">
@@ -385,8 +386,8 @@ function resize(){
 window.addEventListener('resize', resize); resize();
 
 const C = { amber:'#ffb547', teal:'#5fe1d9', lilac:'#c7a6ff', lime:'#b6f06a', ink:'#fff4e6', muted:'#b6a5c8', danger:'#ff5d73', roof:'#120d1a', dark:'#1a0f08' };
-C.pink = '#ff8ad8';
-const NOTE_COLOR = { up:C.amber, hold:C.teal, down:C.lilac, dhold:C.lilac, right:C.lime, left:C.pink };
+C.pink = '#ff8ad8'; C.orange = '#ff8a4c';
+const NOTE_COLOR = { up:C.amber, hold:C.teal, down:C.lilac, dhold:C.lilac, right:C.lime, left:C.pink, roll:C.orange };
 /* ドパガキモード palette: every colour is pushed to full saturation and its hue pulled toward the nearest
    primary/secondary (red, yellow, green, cyan, blue, magenta). Dark colours stay dark, just pure. */
 const vividCache = new Map();
@@ -414,10 +415,10 @@ function vivid(c){   // accepts '#rrggbb' or 'r,g,b'; anything else is returned 
 const V = c => SET.dopa ? vivid(c) : c;
 const BASE_C = { ...C };
 // note colours get hand-picked primaries so each move stays distinct (yellow / cyan / violet / green / magenta / red)
-const DOPA_C = { amber:'#ffd400', teal:'#00f0ff', lilac:'#9d1cff', lime:'#22ff22', pink:'#ff14c8', danger:'#ff1238' };
+const DOPA_C = { amber:'#ffd400', teal:'#00f0ff', lilac:'#9d1cff', lime:'#22ff22', pink:'#ff14c8', danger:'#ff1238', orange:'#ff6a00' };
 function applyPalette(){   // swap the shared UI/note colours in place so every drawer picks them up
   for (const k of Object.keys(DOPA_C)) C[k] = SET.dopa ? DOPA_C[k] : BASE_C[k];
-  Object.assign(NOTE_COLOR, { up:C.amber, hold:C.teal, down:C.lilac, dhold:C.lilac, right:C.lime, left:C.pink });
+  Object.assign(NOTE_COLOR, { up:C.amber, hold:C.teal, down:C.lilac, dhold:C.lilac, right:C.lime, left:C.pink, roll:C.orange });
   if (typeof GRADE_COLOR !== 'undefined') Object.assign(GRADE_COLOR, { PERFECT:C.amber, GREAT:C.teal, GOOD:C.lilac });
 }
 const isLong = n => n.type === 'hold' || n.type === 'dhold';
@@ -427,6 +428,7 @@ const PPB = 180;                 // world px per beat; the runner always moves a
 const WIN = { perfect:.045, great:.09, good:.13 };
 const WALL_H = 170;              // a wall-kick building is this much taller
 const CONTACT = 70;              // the runner touches the wall this far below its roof
+const ROLL_FALL = 1, DROP_H = 120;   // a breaking roof drops you DROP_H px over ROLL_FALL beats; ↓ on landing = roll
 const KICK = 1;                  // beats from the kick to landing on the roof
 // wall-jump shaft: a gap between a billboard (left wall) and a tall building (right wall).
 // on the right wall press →, on the left wall press ←; each kick climbs SHAFT_RISE.
@@ -486,6 +488,7 @@ const HINTS = {
   right:'↑ で壁へ跳び、壁に着いた拍で → 壁キック',
   left:'壁ジャンプ：右の壁に着いたら →、左の壁に着いたら ←',
   shaft:'壁ジャンプ：右の壁に着いたら →、左の壁に着いたら ←',
+  roll:'屋上が抜けて下の階へ！ 着地の瞬間に ↓ で受け身',
 };
 
 const store = {
@@ -604,6 +607,7 @@ function sfx(kind){
   if (kind === 'land') { noise(t, 0.06, 'lowpass', 600, 0.25, sfxBus); const o = tone(t, 'sine', 130, 0.12, 0.32, sfxBus); o.frequency.exponentialRampToValueAtTime(60, t + 0.1); }
   if (kind === 'stumble') tone(t, 'square', 140, 0.08, 0.1, sfxBus);
   if (kind === 'crack') { noise(t, 0.035, 'bandpass', 4200, 0.12, sfxBus); tone(t, 'square', 2200, 0.02, 0.025, sfxBus); }
+  if (kind === 'roll') { noise(t, 0.24, 'lowpass', 1100, 0.24, sfxBus, 250); const o = tone(t, 'sine', 160, 0.14, 0.28, sfxBus); o.frequency.exponentialRampToValueAtTime(70, t + 0.12); }
   if (kind === 'crumble') { noise(t, 0.4, 'lowpass', 700, 0.2, sfxBus, 180); noise(t + 0.05, 0.25, 'bandpass', 2500, 0.06, sfxBus); }
   if (kind === 'crash') { noise(t, 0.25, 'lowpass', 900, 0.5, sfxBus); tone(t, 'sine', 70, 0.3, 0.4, sfxBus); }
   if (kind === 'fail') { const o = tone(t, 'sawtooth', 420, 0.7, 0.18, sfxBus); o.frequency.exponentialRampToValueAtTime(60, t + 0.7); }
@@ -631,6 +635,7 @@ function playCue(g, n, t){
   else if (n.type === 'dhold') { pluck(t, ch.root, 1.2); pad(t, tT, ch.root - 12); pluck(tT, ch.root + 12, 0.9); }
   else if (n.type === 'right') { pluck(tT, ch.root + 19, 1.1); pluck(tT, ch.root + 24, 0.8); }
   else if (n.type === 'left') { pluck(tT, ch.root + 16, 1.1); pluck(tT, ch.root + 28, 0.6); }
+  else if (n.type === 'roll') { noise(t, 0.3, 'lowpass', 800, 0.14, bus, 150); pluck(tT, ch.root - 12, 1.3); pluck(tT, ch.root, 0.8); }
 }
 function schedule(){
   const g = G; if (!g || g.demo || !g.running || !actx || g.stage.song) return;
@@ -656,10 +661,12 @@ function addNote(g, seg, n){
   else if (n.type === 'down' || n.type === 'dhold') seg.dn = n; else if (n.type === 'right') seg.kn = n; else seg.jn = n;
 }
 function pushSeg(g, seg){
+  const pv = g.segs[g.segs.length - 1]; if (pv && pv.kind === 'drop') seg.ceil = pv.y;   // the floor below a broken roof: drawn as the inside of that building
   g.segs.push(seg);
   if (seg.goal) { seg.jn = { type:'up', done:true }; return; }
   if (seg.slide != null) addNote(g, seg, seg.slideTo != null ? { type:'dhold', s:seg.slide, t:seg.slideTo } : { type:'down', s:seg.slide, t:seg.slide });
-  if (seg.kind === 'hold') addNote(g, seg, { type:'hold', s:seg.T - seg.h, t:seg.T, cr:!!seg.crumble });
+  if (seg.kind === 'drop') addNote(g, seg, { type:'roll', s:seg.T, t:seg.T + seg.air });   // the floor gives way at T; ↓ on landing
+  else if (seg.kind === 'hold') addNote(g, seg, { type:'hold', s:seg.T - seg.h, t:seg.T, cr:!!seg.crumble });
   else addNote(g, seg, { type:'up', s:seg.T, t:seg.T, cr:!!seg.crumble });
   if (seg.kind === 'wall') addNote(g, seg, { type:'right', s:seg.T + seg.air, t:seg.T + seg.air });
   if (seg.shaft) for (const k of seg.shaft.kicks) addNote(g, seg, { type:k.dir, s:k.t, t:k.t });
@@ -675,6 +682,7 @@ function genSeg(g){
   const preDrop = song ? song.drops.find(D => D - L > 3.5 && D - L <= 6.5) : undefined;
   let y, face = null;
   if (prev.kind === 'wall') { y = prev.y - WALL_H; face = prev.T + prev.air; }
+  else if (prev.kind === 'drop') y = prev.y + DROP_H;
   else if (prev.shaft) y = prev.shaft.landY;
   else {
     let dy = prev.air <= 0.5 ? pick(r, [-30, 0, 30]) : prev.kind === 'hold' ? pick(r, [-110, -60, 0, 60]) : pick(r, [-70, -40, 0, 0, 40, 70]);
@@ -698,6 +706,11 @@ function genSeg(g){
     pushSeg(g, seg);
     return;
   }
+  const canDrop = prev.kind !== 'drop' && !prev.shaft && prev.kind !== 'wall' && y <= 170 - DROP_H;
+  if (drop !== undefined && canDrop && drop - ROLL_FALL - L >= 1 && r() < 0.4) {   // fall through the roof and roll on the drop
+    pushSeg(g, { L, T: drop - ROLL_FALL, y, kind:'drop', h:0, air:ROLL_FALL, idx:n, slide:null, face, faceX, ox });
+    return;
+  }
   if (drop !== undefined) {
     kind = 'hold'; ground = drop - L; h = Math.min(2, Math.floor((ground - 0.5) * 2) / 2); air = 2;
     pushSeg(g, { L, T: drop, y, kind, h, air, idx: n, slide: null, face, faceX, ox });
@@ -707,6 +720,12 @@ function genSeg(g){
     pushSeg(g, { L, T: L + preDrop - L - 3, y, kind:'tap', h:0, air:1, idx:n, slide:null, face, faceX, ox });
     return;
   }
+  const pDrop = (!calm && n >= 6 && canDrop && prev.kind === 'tap') ? 0.05 + 0.04 * d : 0;
+  if (pDrop && r() < pDrop) {
+    pushSeg(g, { L, T: L + pick(r, [1, 2, 2]), y, kind:'drop', h:0, air:ROLL_FALL, idx:n, slide:null, face, faceX, ox });
+    return;
+  }
+  const afterDrop = prev.kind === 'drop';
   if (calm) { ground = pick(r, [1, 2, 2]); air = 1; }
   else if (roll < pWall) { kind = 'wall'; ground = pick(r, [1, 1, 2]); air = 1; }
   else if (roll < pWall + pHold) {
@@ -716,9 +735,10 @@ function genSeg(g){
     ground = d < 0.25 ? pick(r, [1, 1, 1, 2]) : pick(r, [0.5, 1, 1, 1, 1.5, 2]);
     air = d < 0.2 ? 1 : pick(r, d > 0.55 ? [0.5, 0.5, 1, 1, 1.5] : [0.5, 1, 1, 1, 1.5]);
     if (ground === 0.5 && air === 0.5 && d < 0.7) air = 1;
+    if (afterDrop) ground = Math.max(ground, 1);
   }
   let slide = null, slideTo = null;
-  if (!calm && n >= 3 && r() < 0.18 + 0.17 * d) {
+  if (!calm && !afterDrop && n >= 3 && r() < 0.18 + 0.17 * d) {
     const off = pick(r, [0.5, 1]);
     slide = L + off;
     if (d > 0.25 && r() < 0.35) slideTo = slide + pick(r, [1, 1.5, 2]);   // a long duct: hold ↓ through it
@@ -974,12 +994,26 @@ function fall(g, label, cause){
   if (label) pop(g, label, C.danger);
   sfx('fail'); stopMusic(g);
 }
+function startDrop(g, seg){   // the roof breaks under the runner: fall to the floor below
+  const nxt = g.segs[g.cur + 1];
+  g.mode = 'air'; g.slideHold = null; g.roll = seg.jn; g.rollQueued = false; seg.broken = true;
+  g.arc = { kind:'drop', b0:seg.T, dur:seg.air, y0:seg.y, y1:nxt.y, peak:0, to:g.cur + 1, fall:true };
+  const ex = seg.T * PPB - (seg.ox || 0) - 25;
+  for (let k = 0; k < 16; k++) g.parts.push({ x:ex + (Math.random() - .5) * 70, y:seg.y + Math.random() * 12, vx:(Math.random() - .5) * 160, vy:-60 + Math.random() * 140, life:0, max:.6 + Math.random() * .5, color:V('#8a8078'), size:2 + Math.random() * 4 });
+  g.shake = 7; sfx('crumble');
+}
+function startRoll(g, b){ g.mode = 'slide'; g.slideEnd = g.rollEnd = b + 0.5; g.rollAt = b; g.squash = 0; sfx('roll'); dust(g, 12, C.orange, 170, 1); }
+function tumble(g){   // landed without ↓: falls flat on the floor
+  g.roll.done = true; g.mode = 'crash'; g.tumble = true; g.vx = 150; g.vy = -200; g.fallT = 0; g.crashY = g.segs[g.cur].y; g.combo = 0;
+  g.cause = '受け身を取れなかった'; g.failSeg = Math.max(0, g.cur - 1); breakFlow(g);
+  pop(g, 'MISS', C.danger); g.shake = 9; sfx('crash'); stopMusic(g);
+}
 function crash(g){
   g.mode = 'crash'; g.vx = -160; g.vy = -380; g.fallT = 0; g.crashY = g.segs[g.cur].y; g.combo = 0; g.cause = '配管に激突'; g.failSeg = g.cur; breakFlow(g);
   pop(g, 'CRASH', C.danger); g.shake = 10; sfx('crash'); stopMusic(g);
 }
 // eo (ease-out): rise and arrive at y1 with zero vertical speed, so the wall is touched at the top of the arc, on the beat
-function bez(a, u){ if (a.eo) return a.y1 + (1 - u) * (1 - u) * (a.y0 - a.y1); const top = Math.min(a.y0, a.y1) - a.peak, c = 2 * top - (a.y0 + a.y1) / 2; return (1 - u) * (1 - u) * a.y0 + 2 * u * (1 - u) * c + u * u * a.y1; }
+function bez(a, u){ if (a.fall) return a.y0 + (a.y1 - a.y0) * u * u; if (a.eo) return a.y1 + (1 - u) * (1 - u) * (a.y0 - a.y1); const top = Math.min(a.y0, a.y1) - a.peak, c = 2 * top - (a.y0 + a.y1) / 2; return (1 - u) * (1 - u) * a.y0 + 2 * u * (1 - u) * c + u * u * a.y1; }
 
 function press(dir){
   const g = G; if (!g || g.demo || g.auto || !g.running || paused) return;
@@ -995,9 +1029,10 @@ function pressAt(g, dir, b){
     else playEmpty();
     return;
   }
-  if (g.mode === 'slide' && b >= g.slideEnd - 0.25 && dir !== 'down') g.mode = 'ground';   // the tail of a slide can be cut into the next move
+  if (g.mode === 'slide' && b >= g.slideEnd - 0.25 && (dir !== 'down' || g.slideEnd === g.rollEnd)) g.mode = 'ground';   // the tail of a slide can be cut into the next move
   if (dir === 'up') {
     if (g.mode !== 'ground') { playEmpty(); return; }
+    if (seg.kind === 'drop') { if (b < seg.T - 1) freeMove(g, b, 'up'); else playEmpty(); return; }   // no jump here: the roof breaks
     if (seg.kind !== 'hold') {
       const sec = (b - seg.T) * g.spb;
       if (Math.abs(sec) <= WIN.good) { judge(g, grade(sec), 1); jump(g, seg); }
@@ -1014,6 +1049,13 @@ function pressAt(g, dir, b){
       else freeMove(g, b, 'up');
     }
   } else if (dir === 'down') {
+    const rn = g.roll;
+    if (rn && !rn.done && (g.mode === 'ground' || (g.mode === 'air' && g.arc.kind === 'drop'))) {
+      const sec = (b - rn.t) * g.spb;
+      if (Math.abs(sec) <= WIN.good) { judge(g, grade(sec), 1); rn.done = true; if (g.mode === 'ground') startRoll(g, b); else g.rollQueued = true; }
+      else playEmpty();   // too early: nothing happens, press again on the landing
+      return;
+    }
     if (g.mode !== 'ground') { playEmpty(); return; }
     const dn = seg.dn;
     if (dn && !dn.done && dn.type === 'dhold' && !dn.started) {
@@ -1079,11 +1121,12 @@ function releaseAt(g, b){
 
 function autoplay(g, b, seg){
   const dn = seg.dn, kn = seg.kn;
+  if (g.roll && !g.roll.done && b >= g.roll.t) { g.roll.done = true; if (g.mode === 'ground') startRoll(g, b); else g.rollQueued = true; return; }
   if (g.mode === 'ground') {
     if (dn && !dn.done && dn.type === 'dhold' && !dn.started && b >= dn.s) { dn.started = true; g.slideHold = dn; startSlide(g, b, Infinity); return; }
     if (dn && !dn.done && dn.type === 'down' && b >= dn.t) { dn.done = true; startSlide(g, b, dn.t + 0.6); return; }
     if (seg.kind === 'hold') { if (b >= seg.T - seg.h) { g.mode = 'charge'; g.chargeAt = b; } }
-    else if (b >= seg.T) jump(g, seg);
+    else if (seg.kind !== 'drop' && b >= seg.T) jump(g, seg);
   } else if (g.mode === 'charge' && b >= seg.T) jump(g, seg);
   else if (inShaftFlight(g)) { const k = seg.shaft.kicks[g.ki]; if (!k.note.done && b >= k.t) { k.note.done = true; if (g.mode === 'cling') shaftKick(g); else g.kickQueued = true; } }
   else if (kn && !kn.done && b >= kn.t && (g.mode === 'wall' || (g.mode === 'air' && g.arc.kind === 'towall'))) {
@@ -1116,8 +1159,9 @@ function update(g, dt){
       sfx('crumble');
     }
   }
+  if (alive && g.mode === 'ground' && g.roll && !g.roll.done && b > g.roll.t + wB) tumble(g);
   const dn0 = seg.dn;
-  if (alive && dn0 && !dn0.done) {
+  if (alive && g.mode !== 'crash' && dn0 && !dn0.done) {
     if (dn0.type === 'down' && b > dn0.t + wB) crash(g);
     else if (dn0.type === 'dhold') {
       if (!dn0.started && b > dn0.s + wB) crash(g);
@@ -1129,7 +1173,8 @@ function update(g, dt){
     g.x = (g.holdUntil != null ? Math.max(b, g.holdUntil) : b) * PPB - g.ox; g.y = seg.y;
     if (g.holdUntil != null && b >= g.holdUntil) g.holdUntil = null;
     if (g.mode === 'slide') { if (b >= g.slideEnd) g.mode = 'ground'; else if (Math.random() < 0.5) dust(g, 1, C.muted, 80, -1); }
-    if (b > seg.T + wB) fall(g, 'MISS', seg.kind === 'hold' ? '溜めジャンプを離せなかった' : 'ジャンプし損ねた');
+    if (seg.kind === 'drop') { if (b >= seg.T) startDrop(g, seg); }
+    else if (b > seg.T + wB) fall(g, 'MISS', seg.kind === 'hold' ? '溜めジャンプを離せなかった' : 'ジャンプし損ねた');
   } else if (g.mode === 'air') {
     const a = g.arc, u = (b - a.b0) / a.dur;
     g.x = a.x0 != null && u > 0 ? a.x0 + (a.x1 - a.x0) * Math.min(1, u) : b * PPB - g.ox;
@@ -1141,6 +1186,10 @@ function update(g, dt){
       if (g.buffer) { const bf = g.buffer; g.buffer = null; pressAt(g, bf.dir, bf.b); if (bf.rel != null && g.mode === 'charge') releaseAt(g, bf.rel); if (bf.rel != null && bf.dir === 'down') releaseDownAt(g, bf.rel); }
       sfx('land'); dust(g, a.flip || a.kick ? 14 : 6, C.ink, a.flip ? 200 : 90);
       if (a.flip) g.shake = 6;
+    } else if (a.kind === 'drop') {
+      g.cur = a.to; g.mode = 'ground'; g.y = a.y1; g.cleared++; g.ox = g.segs[g.cur].ox || 0; g.squash = 1; g.shake = 5;
+      sfx('land'); dust(g, 14, C.ink, 160);
+      if (g.rollQueued) { g.rollQueued = false; startRoll(g, b); }
     } else if (a.kind === 'towall') {
       g.y = a.y1;
       if (g.kickQueued) wallKick(g); else { g.mode = 'wall'; dust(g, 6, C.lime, 80, -1); }
@@ -1348,14 +1397,48 @@ function drawCrumble(g, s, i, x1, x2, top){
   }
   return b >= s.T ? cx : x2;   // where the roof's top edge now ends
 }
+const HOLE_W = 60;   // the slab that gives way: from HOLE_W before the fall beat to 10 px after it
+// the floor you fall to: a gutted building, its back wall up to the old roof line, the breaking slab above the landing
+function drawInside(g, s, pv, i, x1, x2, top, ceilTop, pulse){
+  const th = themeNow(g), jag = [];
+  for (let x = x1, k = 0; x < x2 + 14; x += 14, k++) jag.push([Math.min(x, x2), ceilTop + 12 + hash(i, k, 21) * 16]);
+  ctx.fillStyle = th.roof; ctx.beginPath(); ctx.moveTo(x1, top);
+  for (const [x, y] of jag) ctx.lineTo(x, y);
+  ctx.lineTo(x2, top); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = 'rgba(255,244,230,.05)'; ctx.fill();   // the inside reads a little lighter than the outside walls
+  ctx.fillStyle = 'rgba(0,0,0,.35)';
+  for (let x = x1 + 50; x < x2 - 20; x += 96) ctx.fillRect(x, ceilTop + 24, 10, top - ceilTop - 24);   // pillars
+  ctx.fillStyle = V('#6e655d'); ctx.globalAlpha = 0.7;
+  for (const [x, y] of jag) ctx.fillRect(x - 7, y - 2, 14, 3);   // broken slab edge
+  ctx.globalAlpha = 1;
+  // the slab that breaks: cracked, with orange warning cracks; after the fall beat it drops in pieces
+  const hx = pv.T * PPB - HOLE_W - (pv.ox || 0) - g.camX, hw = HOLE_W + 10, dt = (g.beat - pv.T) * g.spb;
+  if (dt < 0) {
+    ctx.fillStyle = V('#4a4450'); ctx.fillRect(hx, ceilTop, hw, 14);
+    ctx.fillStyle = th.rim; ctx.fillRect(hx, ceilTop, hw, 4);
+    ctx.strokeStyle = C.orange; ctx.lineWidth = 2; ctx.globalAlpha = 0.55 + 0.45 * pulse; ctx.beginPath();
+    for (let k = 0; k < 3; k++) { const cx = hx + 12 + k * 22; ctx.moveTo(cx, ceilTop + 1); ctx.lineTo(cx + 6, ceilTop + 6); ctx.lineTo(cx + 1, ceilTop + 10); ctx.lineTo(cx + 7, ceilTop + 14); }
+    ctx.stroke(); ctx.globalAlpha = 1;
+  } else if (dt < 0.9) {
+    ctx.save(); ctx.globalAlpha = Math.max(0, 1 - dt / 0.9); ctx.fillStyle = V('#4a4450');
+    for (let k = 0; k < 3; k++) {
+      const w = hw / 3, oy = (700 + k * 160) * dt * dt + 20 * dt;
+      ctx.save(); ctx.translate(hx + w * k + w / 2 + (k - 1) * 30 * dt, ceilTop + 7 + oy); ctx.rotate((k - 1) * 2 * dt + 0.4 * dt); ctx.fillRect(-w / 2, -7, w - 2, 14); ctx.restore();
+    }
+    ctx.restore();
+  }
+}
 function drawPlatforms(g){
   const pulse = REDUCED ? 0.3 : Math.exp(-frac(g.beat) * 5);
   for (let i = Math.max(0, g.cur - 3); i < g.segs.length; i++) {
     const s = g.segs[i], o = s.ox || 0;
-    const x1 = s.faceX != null ? s.faceX - g.camX : (s.face != null ? s.face * PPB : s.L * PPB - 10) - o - g.camX, x2 = s.T * PPB + 10 - o - g.camX, top = s.y - g.camY;
+    const pv = g.segs[i - 1], hole = s.ceil != null && pv ? pv.T * PPB - HOLE_W - (pv.ox || 0) - g.camX : null;   // floor below a breaking roof starts under the hole
+    const x1 = hole != null ? hole : s.faceX != null ? s.faceX - g.camX : (s.face != null ? s.face * PPB : s.L * PPB - 10) - o - g.camX;
+    const x2 = s.kind === 'drop' ? s.T * PPB - HOLE_W - o - g.camX : s.T * PPB + 10 - o - g.camX, top = s.y - g.camY;
     if (x1 > VW + 20) break;
     if (x2 < -20) continue;
     const th = themeNow(g), cr = s.crumble;
+    if (s.ceil != null && pv) drawInside(g, s, pv, i, x1, x2, top, s.ceil - g.camY, pulse);
     // a crumbling roof's top slab is drawn by drawCrumble, so its corner block can fall away and leave a gap
     ctx.fillStyle = th.roof; ctx.fillRect(x1, cr ? top + CRUMBLE_H : top, x2 - x1, VH - top + 40);
     for (let wx = x1 + 14, c = 0; wx < x2 - 14; wx += 24, c++) for (let wy = top + (cr ? CRUMBLE_H + 10 : 30), r = 0; wy < VH + 20; wy += 34, r++) {
@@ -1390,7 +1473,7 @@ function drawPlatforms(g){
       ctx.fillStyle = C.teal; ctx.beginPath(); ctx.moveTo(zs, top - 18); ctx.lineTo(zs + 6, top - 10); ctx.lineTo(zs - 6, top - 10); ctx.fill();
     }
     const tx = s.T * PPB - o - g.camX;
-    if (!(cr && g.beat >= s.T)) { ctx.fillStyle = edge; ctx.fillRect(tx - 1, top - 14, 2, 14); }
+    if (s.kind !== 'drop' && !(cr && g.beat >= s.T)) { ctx.fillStyle = edge; ctx.fillRect(tx - 1, top - 14, 2, 14); }
   }
   // wall-jump shafts go on top so their kick marks sit over the building faces
   for (let i = Math.max(0, g.cur - 3); i < g.segs.length; i++) { const s = g.segs[i]; if (s.shaft) drawShaft(g, s, pulse); }
@@ -1445,6 +1528,12 @@ function drawRunner(g){
     hipY = -25 - Math.abs(s) * 2;
     legs = [[0.9 * s, 0.3 + 1.1 * Math.max(0, c)], [-0.9 * s, 0.3 + 1.1 * Math.max(0, -c)]];
     arms = [[-0.9 * s, 1.3], [0.9 * s, 1.3]];
+  } else if (g.mode === 'slide' && g.slideEnd === g.rollEnd) {   // forward roll: tucked ball turning once
+    const e = clamp((b - g.rollAt) / (g.rollEnd - g.rollAt), 0, 1);
+    hipY = -15; lean = 1.25;
+    legs = [[2.2, 2.6], [1.9, 2.5]];
+    arms = [[1.6, 1.4], [1.3, 1.5]];
+    if (!REDUCED) { ctx.translate(0, 9); rot = e * Math.PI * 2; }
   } else if (g.mode === 'slide') {
     hipY = -7; lean = -1.05;
     legs = [[1.45, 0.05], [1.25, 0.5]];
@@ -1468,6 +1557,7 @@ function drawRunner(g){
     legs = [[0.6 + 0.8 * tuck, 0.4 + 1.8 * tuck], [0.2 + 0.8 * tuck, 0.5 + 1.9 * tuck]];
     arms = [[2.2 - tuck * 0.6, 0.8], [1.8 - tuck * 0.6, 0.9]];
     if (a.kick) { arms = [[2.8, 0.2], [2.5, 0.3]]; legs = [[0.3 + tuck, 0.6 + tuck], [-0.4, 0.3]]; }
+    if (a.fall) { const w = Math.sin(t * 20) * 0.35; arms = [[2.7 + w, 0.5], [3.4 - w, 0.4]]; legs = [[0.5 + u * 0.6, 0.6 + u], [-0.2 + u * 0.5, 0.5 + u]]; lean = 0.1; }
     if (a.flip && !REDUCED) rot = (u * u * (3 - 2 * u)) * Math.PI * 2;
     if (a.trick && !REDUCED) {
       const e = u * u * (3 - 2 * u);
@@ -1478,7 +1568,7 @@ function drawRunner(g){
   } else {
     legs = [[0.6 + Math.sin(t * 18), 0.8], [-0.4 + Math.sin(t * 18 + 2), 0.9]];
     arms = [[Math.PI - 0.6 + Math.sin(t * 22), 0.4], [Math.PI + 0.6 + Math.sin(t * 22 + 1), 0.4]];
-    rot = g.mode === 'crash' ? -Math.min(1.45, g.fallT * 6) : -0.4;
+    rot = g.mode === 'crash' ? (g.tumble ? 1 : -1) * Math.min(1.45, g.fallT * 6) : -0.4;
   }
   if (rot) { ctx.translate(0, -24); ctx.rotate(rot); ctx.translate(0, 24); }
   if (twist !== 1) ctx.scale(twist, 1);
@@ -1632,11 +1722,24 @@ function drawHitFx(g, x, y, S, textY, noGrade){
   }
 }
 // "ビルに沿わせる": each note sits where its move happens (roof edge, pipe, wall), with a ring that closes on it at the beat
+// 受け身 note: a rounded square (not a circle) with ↓ onto a floor line, so it never reads as a slide
+function rollMark(x, y, R, col){
+  roundRect(x - R, y - R, 2 * R, 2 * R, R * 0.35); ctx.fillStyle = col; ctx.fill();
+  ctx.strokeStyle = 'rgba(255,244,230,.8)'; ctx.lineWidth = 1.5; ctx.stroke();
+  arrow(x, y - R * 0.15, 'down', R * 0.42, C.dark);
+  ctx.fillStyle = C.dark; ctx.fillRect(x - R * 0.55, y + R * 0.42, R * 1.1, 2.4);
+}
+function rollTrail(x0, y0, x1, y1, col){   // dotted path from where the roof breaks to where you land
+  ctx.save(); ctx.strokeStyle = col; ctx.globalAlpha = 0.7; ctx.lineWidth = 2; ctx.setLineDash([3, 5]);
+  ctx.beginPath(); ctx.moveTo(x0, y0); ctx.quadraticCurveTo(x0 + (x1 - x0) * 0.15, y1, x1, y1); ctx.stroke(); ctx.restore();
+  ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(x0 - 6, y0 - 4); ctx.lineTo(x0 + 6, y0 - 4); ctx.lineTo(x0, y0 + 4); ctx.fill();
+}
 function noteWorldPos(g, n){
   const s = g.segs[n.seg], o = s.ox || 0;
   if (s.shaft && (n.type === 'left' || n.type === 'right')) { const k = s.shaft.kicks.find(k => k.t === n.t); return { x:k.x + (k.wall === 'R' ? -16 : 16), y:k.y - 34 }; }
   if (n.type === 'right' && s.kind === 'wall') return { x:n.t * PPB - o - 18, y:g.segs[n.seg + 1].y + CONTACT - 34 };
   if (n.type === 'down' || n.type === 'dhold') return { x:n.t * PPB - o, y:s.y - 16 };
+  if (n.type === 'roll') return { x:n.t * PPB - o, y:g.segs[n.seg + 1].y - 16 };   // on the floor below, where you land
   return { x:n.t * PPB - o, y:s.y - 34 };
 }
 function drawWorldNotes(g){
@@ -1657,6 +1760,12 @@ function drawWorldNotes(g){
     // a long note is on screen if any part of it is: its start can arrive while its end is still off to the right
     const xStart = isLong(n) ? n.s * PPB - (g.segs[n.seg].ox || 0) - g.camX : x;
     if (x < -80 || xStart > VW + 80) continue;
+    if (n.type === 'roll') {
+      const sg = g.segs[n.seg];
+      rollTrail(n.s * PPB - (sg.ox || 0) - g.camX, sg.y - 10 - g.camY, x, y, col);
+      rollMark(x, y, R, col); approach(x, y, n.t, col);
+      continue;
+    }
     let ringAt = n.t;
     const ad = n.type === 'hold' ? 'up' : n.type === 'dhold' ? 'down' : n.type;
     if (isLong(n)) {
@@ -1694,6 +1803,14 @@ function drawLane(g){
     const n = g.notes[i]; if (n.done) continue;
     const xe = jx + (n.t - b) * scale; if (jx + (n.s - b) * scale > W + 20) break;
     const col = NOTE_COLOR[n.type];
+    if (n.type === 'roll') {   // ▼ where the roof breaks, dotted fall, then the 受け身 square on the landing beat
+      const xs = jx + (n.s - b) * scale;
+      ctx.save(); ctx.strokeStyle = col; ctx.globalAlpha = 0.7; ctx.lineWidth = 2; ctx.setLineDash([3, 5]); ctx.beginPath(); ctx.moveTo(xs, cy - R * 0.6); ctx.lineTo(xe - R, cy); ctx.stroke(); ctx.restore();
+      if (n.s > b) { ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(xs - 6 * S, cy - R); ctx.lineTo(xs + 6 * S, cy - R); ctx.lineTo(xs, cy - R + 8 * S); ctx.fill(); }
+      rollMark(xe, cy, R, col);
+      glow(xe, n.t);
+      continue;
+    }
     if (isLong(n)) {
       const ad = n.type === 'hold' ? 'up' : 'down';
       let xs = jx + (n.s - b) * scale;
@@ -1927,7 +2044,7 @@ function calFinish(){
   $('calApply').hidden = false; $('calApply').focus();
 }
 $('calBtn').addEventListener('click', calOpen);
-const ACTION_JP = { up:'↑ ジャンプ・溜め', down:'↓ スライディング', left:'← 壁ジャンプ（左の壁）', right:'→ 壁キック・壁ジャンプ（右の壁）' };
+const ACTION_JP = { up:'↑ ジャンプ・溜め', down:'↓ スライディング・受け身', left:'← 壁ジャンプ（左の壁）', right:'→ 壁キック・壁ジャンプ（右の壁）' };
 const keyName = c => ({ ArrowUp:'↑', ArrowDown:'↓', ArrowLeft:'←', ArrowRight:'→', Space:'Space', Enter:'Enter', ShiftLeft:'左Shift', ShiftRight:'右Shift', ControlLeft:'左Ctrl', ControlRight:'右Ctrl', AltLeft:'左Option', AltRight:'右Option', Semicolon:';', Quote:"'", Comma:',', Period:'.', Slash:'/', BracketLeft:'[', BracketRight:']' }[c]
   || c.replace(/^Key/, '').replace(/^Digit/, '').replace(/^Numpad/, 'テンキー'));
 let KEYCAP = null, setFrom = null;
@@ -2105,6 +2222,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) setPa
 const floorQ = v => Math.floor(v * 4 + 1e-6) / 4;
 function stepY(r, y, prevKind, prevAir){
   if (prevKind === 'wall') return y - WALL_H;
+  if (prevKind === 'drop') return y + DROP_H;
   let dy = prevAir <= 0.5 ? pick(r, [-30, 0, 30]) : prevKind === 'hold' ? pick(r, [-110, -60, 0, 60]) : pick(r, [-70, -40, 0, 0, 40, 70]);
   if (y < -60 && prevAir > 0.5) dy = Math.min(Math.abs(dy), 40) + 15;
   dy = Math.min(dy, 45 + 35 * prevAir);
@@ -2122,17 +2240,18 @@ function buildChart(input, seed){
     const n = notes[i];
     if (n.type === 'down' || n.type === 'dhold') {
       if (slide) { err(n, '1つの屋上に置ける↓は1つまで'); continue; }
-      if (n.s < L + 0.25 - 1e-6) { err(n, '着地から0.25拍以上あとに置く'); continue; }
+      if (n.s < L + (prevKind === 'drop' ? 0.75 : 0.25) - 1e-6) { err(n, prevKind === 'drop' ? '受け身から0.75拍以上あとに置く' : '着地から0.25拍以上あとに置く'); continue; }
       if (n.type === 'dhold' && n.t - n.s < 0.5 - 1e-6) { err(n, '長スライドは0.5拍以上'); continue; }
       slide = n; continue;
     }
     if (n.type === 'right') { err(n, '→の0.25〜1.5拍前に↑（壁へのジャンプ）が必要'); continue; }
     if (n.type === 'left') { err(n, '←は壁ジャンプの左の壁用。↑ → のあとに置く'); continue; }
-    const minS = slide ? slide.t + 0.75 : L + 0.25;
-    if (n.s < minS - 1e-6) { err(n, slide ? '↓のあとは0.75拍以上空ける' : '着地から0.25拍以上あとに置く'); continue; }
+    const roll = n.type === 'roll', S0 = roll ? n.s - ROLL_FALL : n.s;   // a roll's roof breaks one beat before its ↓
+    const minS = slide ? slide.t + 0.75 : L + (prevKind === 'drop' ? 0.5 : 0.25);
+    if (S0 < minS - 1e-6) { err(n, roll ? '受け身は1拍前に屋上が抜ける。その前のノーツと間を空ける' : slide ? '↓のあとは0.75拍以上空ける' : prevKind === 'drop' ? '受け身から0.5拍以上あとに置く' : '着地から0.25拍以上あとに置く'); continue; }
     if (n.type === 'hold' && n.t - n.s < 0.5 - 1e-6) { err(n, '溜めは0.5拍以上'); continue; }
-    const T = n.t;
-    let kind = n.type === 'hold' ? 'hold' : 'tap', air, kn = null, j = nextAfter(i), shaftTimes = null;
+    const T = roll ? S0 : n.t;
+    let kind = roll ? 'drop' : n.type === 'hold' ? 'hold' : 'tap', air, kn = null, j = nextAfter(i), shaftTimes = null;
     const gapOk = (a, b) => b - a >= 0.25 - 1e-6 && b - a <= 1.5 + 1e-6;
     const j2 = j >= 0 ? nextAfter(j) : -1;
     if (kind === 'tap' && j >= 0 && notes[j].type === 'right' && gapOk(T, notes[j].t) && j2 >= 0 && notes[j2].type === 'left' && gapOk(notes[j].t, notes[j2].t)) {
@@ -2148,19 +2267,21 @@ function buildChart(input, seed){
       kind = 'shaft'; shaftTimes = chain.map(q => notes[q].t);
     }
     if (shaftTimes) air = 1;
+    else if (roll) air = ROLL_FALL;
     else if (kind === 'tap' && j >= 0 && notes[j].type === 'right' && gapOk(T, notes[j].t)) {
       kind = 'wall'; kn = notes[j]; used.add(j); air = kn.t - T;
     } else {
-      const N = j >= 0 ? notes[j].s : T + 4;
+      const N = j >= 0 ? notes[j].s - (notes[j].type === 'roll' ? ROLL_FALL : 0) : T + 4;
       const gap = N - T;   // leave ~0.5 beat of roof before the next note when there is room, else 0.25
       air = kind === 'hold' ? clamp(floorQ(gap - 0.5), 1, 2.5) : gap >= 1 ? clamp(floorQ(gap - 0.5), 0.5, gap >= 3 ? 1.5 : 1) : Math.max(0.25, floorQ(gap - 0.25));
     }
     if (idx > 0) y = prevShaft ? prevShaft.landY : stepY(r, y, prevKind, prevAir);
     const seg = { L, T, y, kind, h: kind === 'hold' ? n.t - n.s : 0, air, idx, slide: slide ? slide.s : null, slideTo: slide && slide.type === 'dhold' ? slide.t : null, face, faceX: prevShaft ? prevShaft.xR : null, ox };
     if (shaftTimes) makeShaft(seg, shaftTimes);
+    if (prevKind === 'drop' && idx > 0) seg.ceil = g.segs[g.segs.length - 1].y;
     g.segs.push(seg);
     if (slide) addNote(g, seg, { type:slide.type, s:slide.s, t:slide.t });
-    addNote(g, seg, { type:n.type, s:n.s, t:n.t, cr:!!n.cr });
+    addNote(g, seg, roll ? { type:'roll', s:T, t:n.s } : { type:n.type, s:n.s, t:n.t, cr:!!n.cr });
     seg.crumble = !!n.cr;
     if (kn) addNote(g, seg, { type:'right', s:kn.t, t:kn.t });
     if (seg.shaft) for (const k of seg.shaft.kicks) addNote(g, seg, { type:k.dir, s:k.t, t:k.t });
@@ -2171,6 +2292,7 @@ function buildChart(input, seed){
   }
   if (idx > 0) y = prevShaft ? prevShaft.landY : stepY(r, y, prevKind, prevAir);
   const goal = { L, T: L + 400, y, kind:'tap', h:0, air:1, idx, slide: slide ? slide.s : null, slideTo: slide && slide.type === 'dhold' ? slide.t : null, face, faceX: prevShaft ? prevShaft.xR : null, ox, goal:true, jn:{ type:'up', done:true } };
+  if (prevKind === 'drop' && idx > 0) goal.ceil = g.segs[g.segs.length - 1].y;
   g.segs.push(goal);
   if (slide) addNote(g, goal, { type:slide.type, s:slide.s, t:slide.t });
   return { segs:g.segs, notes:g.notes, errors };
@@ -2215,7 +2337,7 @@ function autoNotes(rec, buffer){
   const song = songOf(rec, buffer);
   const g = makeGame({ id:'gen', song, bpm:rec.bpm, diff:0, seed:rec.seed }, true);
   ensureChart(g, song.endBeat);
-  return g.notes.filter(n => n.t < song.endBeat).map(n => n.cr ? { type:n.type, s:n.s, t:n.t, cr:true } : { type:n.type, s:n.s, t:n.t });
+  return g.notes.filter(n => n.t < song.endBeat).map(n => n.type === 'roll' ? { type:'roll', s:n.t, t:n.t } : n.cr ? { type:n.type, s:n.s, t:n.t, cr:true } : { type:n.type, s:n.s, t:n.t });
 }
 const fmtTime = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 function renderMine(msg){
@@ -2359,7 +2481,7 @@ function renderShared(msg){
   }).join('') : '';
   $('sortNew').classList.toggle('on', SHARE.sort === 'new'); $('sortPop').classList.toggle('on', SHARE.sort === 'pop');
 }
-const notesFromRows = rows => rows.map(a => ({ type:a[0], s:+a[1], t:+(a[2] != null ? a[2] : a[1]), cr:a[3] === 'cr' })).filter(n => ['up','hold','down','dhold','right','left'].includes(n.type) && isFinite(n.s) && isFinite(n.t) && n.s >= 0);
+const notesFromRows = rows => rows.map(a => ({ type:a[0], s:+a[1], t:+(a[2] != null ? a[2] : a[1]), cr:a[3] === 'cr' })).filter(n => ['up','hold','down','dhold','right','left','roll'].includes(n.type) && isFinite(n.s) && isFinite(n.t) && n.s >= 0);
 const notesToRows = ns => ns.map(n => n.cr ? [n.type, n.s, n.t, 'cr'] : isLong(n) ? [n.type, n.s, n.t] : [n.type, n.s]);   // 'cr' = this jump leaves a crumbling roof
 $('sortNew').addEventListener('click', () => { SHARE.sort = 'new'; loadShared(); });
 $('sortPop').addEventListener('click', () => { SHARE.sort = 'pop'; loadShared(); });
@@ -2468,7 +2590,7 @@ $('pubGo').addEventListener('click', async () => {
 });
 
 /* ---------------- chart editor ---------------- */
-const ROWS = [ { type:'up', label:'↑ ジャンプ' }, { type:'hold', label:'↑ 溜め' }, { type:'down', label:'↓ スライド' }, { type:'dhold', label:'↓ 長スライド' }, { type:'right', label:'→ 壁キック' }, { type:'left', label:'← 壁ジャンプ' } ];
+const ROWS = [ { type:'up', label:'↑ ジャンプ' }, { type:'hold', label:'↑ 溜め' }, { type:'down', label:'↓ スライド' }, { type:'dhold', label:'↓ 長スライド' }, { type:'right', label:'→ 壁キック' }, { type:'left', label:'← 壁ジャンプ' }, { type:'roll', label:'↓ 受け身' } ];
 const ED = { tool:'pen', sel:new Set(), box:null, moving:null, clip:store.get('rb-clip', null), snap:2, open:false, rec:null, buffer:null, notes:[], bad:new Map(), errors:[], bars:[], scroll:-2, ppb:64, cursor:0, playing:false, src:null, bus:null,
   t0:0, b0:0, hist:[], redo:[], drag:null, hover:null, upAt:null, schedBeat:0, schedNote:0, saveTimer:0, taps:[], W:0, H:0 };
 const ecv = $('edCanvas'), ectx = ecv.getContext('2d');
@@ -2621,8 +2743,12 @@ function edDraw(){
       c.fillStyle = col; c.beginPath(); c.arc(xs, y, rad * 0.7, 0, Math.PI * 2); c.fill(); c.beginPath(); c.arc(xe2, y, rad, 0, Math.PI * 2); c.fill();
       edArrow(c, xe2, y, n.type === 'hold' ? 'up' : 'down', rad * 0.5);
     } else {
-      const x = edX(n.s); c.fillStyle = col; c.beginPath(); c.arc(x, y, rad, 0, Math.PI * 2); c.fill();
-      edArrow(c, x, y, n.type, rad * 0.5);
+      const x = edX(n.s); c.fillStyle = col;
+      if (n.type === 'roll') {   // dotted fall from one beat before, then the square 受け身 mark on the landing
+        c.save(); c.strokeStyle = col; c.globalAlpha = 0.6; c.setLineDash([3, 4]); c.lineWidth = 2; c.beginPath(); c.moveTo(edX(n.s - ROLL_FALL), y - rad); c.quadraticCurveTo(x - rad * 2, y, x - rad, y); c.stroke(); c.restore();
+        c.beginPath(); c.moveTo(edX(n.s - ROLL_FALL) - 5, y - rad - 4); c.lineTo(edX(n.s - ROLL_FALL) + 5, y - rad - 4); c.lineTo(edX(n.s - ROLL_FALL), y - rad + 3); c.fill();
+        c.fillRect(x - rad, y - rad, rad * 2, rad * 2); edArrow(c, x, y - rad * 0.15, 'down', rad * 0.42); c.fillStyle = C.dark; c.fillRect(x - rad * 0.55, y + rad * 0.42, rad * 1.1, 2);
+      } else { c.beginPath(); c.arc(x, y, rad, 0, Math.PI * 2); c.fill(); edArrow(c, x, y, n.type, rad * 0.5); }
     }
     if (n.cr) {   // crack badge: this jump leaves a crumbling roof
       const bx = edX(n.t) + rad * 0.7, by = y - rad * 0.9;
