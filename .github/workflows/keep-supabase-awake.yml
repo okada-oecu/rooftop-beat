@@ -21,6 +21,7 @@ jobs:
             for i in 1 2 3; do
               code=$(curl -s -o /dev/null -w "%{http_code}" -X "$1" "$URL$2" -H "apikey: $KEY" -H "Content-Type: application/json" ${3:+-d "$3"})
               case "$code" in 2??) echo "$1 $2 -> $code"; return 0;; esac
+              case "$code" in 4??) echo "$1 $2 -> $code"; return 1;; esac   # a wrong request will not fix itself
               echo "$1 $2 -> $code (try $i)"; sleep 20
             done
             return 1
