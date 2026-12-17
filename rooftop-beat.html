@@ -226,6 +226,7 @@ kbd{font:700 11px var(--mono);padding:2px 6px;border-radius:4px;border:1px solid
         <label for="sTricks"><input type="checkbox" id="sTricks"> フロー中の自動トリック</label>
         <label for="sWindows"><input type="checkbox" id="sWindows"> フロー中に窓が拍で光る</label>
         <label for="sShake"><input type="checkbox" id="sShake"> 画面の揺れ</label>
+        <label for="sCamera"><input type="checkbox" id="sCamera"> カメラワーク（大ジャンプで引く・壁で寄る）</label>
         <label for="sSpeedFx"><input type="checkbox" id="sSpeedFx"> スピード線・手前を流れる柱</label>
         <label for="sDopa"><input type="checkbox" id="sDopa"> ドパガキモード（刺激マシマシ）</label>
       </div>
@@ -511,7 +512,7 @@ const store = {
 let offsetMs = store.get('rb-offset', 0);
 // player settings (this browser only)
 const SET_DEF = { speed:true, dopa:false, skin:'default', theme:'auto', view:1.2, padShow:'auto', padLayout:'right', padSize:1, padPos:null, music:0.8, sfx:0.8, chartView:'lane', lane:1, laneSpeed:1, hitFx:'ring', laneText:true, fastSlow:true, near:true,
-  ghosts:true, tricks:true, windows:true, shake:true,
+  ghosts:true, tricks:true, windows:true, shake:true, camera:true,
   keys:{ up:['ArrowUp','KeyW','Space'], down:['ArrowDown','KeyS'], left:['ArrowLeft','KeyA'], right:['ArrowRight','KeyD'] } };
 let SET = (() => { const v = store.get('rb-settings', {}) || {}; return { ...SET_DEF, ...v, keys:{ ...SET_DEF.keys, ...(v.keys || {}) } }; })();
 const keyDir = code => Object.keys(SET.keys).find(a => SET.keys[a].includes(code));
@@ -949,7 +950,7 @@ function drawHypes(g){
   if (!g.hypes || !g.hypes.length) return;
   const band = hypeBand(), slots = hypeSlots(), now = performance.now() / 1000;
   const fs = Math.round(W >= 700 ? Math.min(80, H * 0.1, band.h * 0.42) : Math.min(54, band.h * 0.3));   // ≈1.75–1.85x the old size
-  const rx = (g.x - g.camX) * ZOOM, ryTop = (g.y - g.camY - 80) * ZOOM, ryBot = (g.y - g.camY + 10) * ZOOM;
+  const [rx, ryTop] = camPt(g, g.x, g.y - 80), ryBot = camPt(g, g.x, g.y + 10)[1];
   ctx.save(); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.font = `400 ${fs}px "Dela Gothic One", sans-serif`;
   for (const h of g.hypes) {
     const k = h.t / HYPE_LIFE, sl = slots[h.slot];
@@ -999,14 +1000,24 @@ function wallKick(g){
   const seg = g.segs[g.cur];
   g.kickQueued = false; g.mode = 'air';
   g.arc = { kind:'jump', b0:seg.kn.t, dur:seg.kick || KICK, y0:g.y, y1:g.segs[g.cur + 1].y, peak:42 * Math.min(1, (seg.kick || KICK) * 1.5), eo:(seg.kick || KICK) < KICK, to:g.cur + 1, kick:true };
-  sfx('kick'); dust(g, 10, C.lime, 160, -1);
+  sfx('kick'); dust(g, 10, C.lime, 160, -1); camPunch(g, 0.06, -0.025);
 }
 function shaftKick(g){
   const seg = g.segs[g.cur], ks = seg.shaft.kicks, k = ks[g.ki];
   g.kickQueued = false; g.mode = 'air';
   if (g.ki < ks.length - 1) { const nk = ks[g.ki + 1]; g.arc = { kind:'shaftkick', b0:k.t, dur:nk.t - k.t, x0:k.x, x1:nk.x, y0:k.y, y1:nk.y, peak:46, kick:true, eo:true }; g.ki++; }
   else g.arc = { kind:'jump', b0:k.t, dur:seg.shaft.land - k.t, x0:k.x, x1:seg.shaft.landX, y0:k.y, y1:g.segs[g.cur + 1].y, peak:40 * Math.min(1, (seg.shaft.land - k.t) * 1.5), to:g.cur + 1, kick:true };
-  sfx('kick'); dust(g, 9, NOTE_COLOR[k.dir], 150, k.wall === 'R' ? 1 : -1);
+  sfx('kick'); dust(g, 9, NOTE_COLOR[k.dir], 150, k.wall === 'R' ? 1 : -1); camPunch(g, 0.045, k.wall === 'R' ? -0.022 : 0.022);
+}
+// camera work: on top of following the runner, the world zooms out for big airs, leans in for wall kicks and
+// punches in on impacts. cz eases toward a target, punch is a short kick that decays, tilt leans the frame.
+const camOn = g => SET.camera && !REDUCED && !g.demo;
+function camPunch(g, amt, tilt){ if (!camOn(g)) return; g.punch = Math.max(g.punch || 0, amt); if (tilt) g.tilt = tilt; }
+const camZ = g => (g.cz || 1) * (1 + (g.punch || 0));
+// world point -> screen pixels, with the camera zoom applied (tilt is small and left out)
+function camPt(g, x, y){
+  const z = camZ(g), px = g.cpx != null ? g.cpx : VW * 0.28, py = g.cpy != null ? g.cpy : VH * 0.55;
+  return [(px + z * (x - g.camX - px)) * ZOOM, (py + z * (y - g.camY - py)) * ZOOM];
 }
 const inShaftFlight = g => g.segs[g.cur].shaft && (g.mode === 'cling' || (g.mode === 'air' && (g.arc.kind === 'toshaft' || g.arc.kind === 'shaftkick')));
 function hop(g, b, dur, peak){
@@ -1029,7 +1040,7 @@ function fall(g, label, cause){
 }
 function shatter(g, x, floorY, dir){
   for (let k = 0; k < 22; k++) g.parts.push({ x:x + (Math.random() - .5) * 8, y:floorY - 10 - Math.random() * (ROOM_H - 20), vx:dir * (80 + Math.random() * 260), vy:-160 + Math.random() * 200, life:0, max:.5 + Math.random() * .5, color:Math.random() < 0.7 ? 'rgba(200,236,255,.95)' : C.ink, size:1.5 + Math.random() * 3.5 });
-  g.shake = Math.max(g.shake, 5); g.flash = Math.max(g.flash || 0, 0.25); sfx('glass');
+  g.shake = Math.max(g.shake, 5); g.flash = Math.max(g.flash || 0, 0.25); sfx('glass'); camPunch(g, 0.1, dir * 0.02);
 }
 function startDrop(g, seg){   // the roof breaks under the runner: fall to the floor below
   const nxt = g.segs[g.cur + 1];
@@ -1037,9 +1048,9 @@ function startDrop(g, seg){   // the roof breaks under the runner: fall to the f
   g.arc = { kind:'drop', b0:seg.T, dur:seg.air, y0:seg.y, y1:nxt.y, peak:0, to:g.cur + 1, fall:true };
   const ex = seg.T * PPB - (seg.ox || 0) - 25;
   for (let k = 0; k < 16; k++) g.parts.push({ x:ex + (Math.random() - .5) * 70, y:seg.y + Math.random() * 12, vx:(Math.random() - .5) * 160, vy:-60 + Math.random() * 140, life:0, max:.6 + Math.random() * .5, color:V('#8a8078'), size:2 + Math.random() * 4 });
-  g.shake = 7; sfx('crumble');
+  g.shake = 7; sfx('crumble'); camPunch(g, 0.05);
 }
-function startRoll(g, b){ g.mode = 'slide'; g.slideEnd = g.rollEnd = b + 0.5; g.rollAt = b; g.squash = 0; sfx('roll'); dust(g, 12, C.orange, 170, 1); }
+function startRoll(g, b){ g.mode = 'slide'; g.slideEnd = g.rollEnd = b + 0.5; g.rollAt = b; g.squash = 0; sfx('roll'); dust(g, 12, C.orange, 170, 1); camPunch(g, 0.06, 0.02); }
 function tumble(g){   // landed without ↓: falls flat on the floor
   g.roll.done = true; g.mode = 'crash'; g.tumble = true; g.vx = 150; g.vy = -200; g.fallT = 0; g.crashY = g.segs[g.cur].y; g.combo = 0;
   g.cause = '受け身を取れなかった'; g.failSeg = Math.max(0, g.cur - 1); breakFlow(g);
@@ -1231,7 +1242,7 @@ function update(g, dt){
       g.squash = a.flip || a.kick || a.trick ? 1 : 0.7;
       if (g.buffer) { const bf = g.buffer; g.buffer = null; pressAt(g, bf.dir, bf.b); if (bf.rel != null && g.mode === 'charge') releaseAt(g, bf.rel); if (bf.rel != null && bf.dir === 'down') releaseDownAt(g, bf.rel); }
       sfx('land'); dust(g, a.flip || a.kick ? 14 : 6, C.ink, a.flip ? 200 : 90);
-      if (a.flip) g.shake = 6;
+      if (a.flip) { g.shake = 6; camPunch(g, 0.07); }
     } else if (a.kind === 'drop') {
       g.cur = a.to; g.mode = 'ground'; g.y = a.y1; g.cleared++; g.ox = g.segs[g.cur].ox || 0; g.squash = 1; g.shake = 5;
       sfx('land'); dust(g, 14, C.ink, 160);
@@ -1275,6 +1286,20 @@ function update(g, dt){
     else ty = g.segs[g.cur].y;
     g.camY += (ty - VH * 0.58 - g.camY) * Math.min(1, dt * 4);
   }
+  if (camOn(g)) {
+    let zt = 1, rate = 2.5;
+    const a = g.mode === 'air' ? g.arc : null, airS = a ? a.dur * g.spb : 0;
+    if (g.mode === 'crash' || g.mode === 'fall') { zt = 1.16; rate = 1.2; }                       // slow push-in on the mistake
+    else if (shaftNow || g.mode === 'wall') zt = 1.07;                                              // close in on the wall work
+    else if (a && a.flip) zt = 0.84 - 0.06 * clamp((airS - 0.8) / 0.8, 0, 1);                       // charged jump: pull back to show the gap
+    else if (a && (a.kind === 'jump' || a.kind === 'drop') && airS > 0.7) zt = 1 - 0.08 * clamp((airS - 0.7) / 0.6, 0, 1);   // long plain jumps / falls a little
+    g.cz = (g.cz || 1) + (zt - (g.cz || 1)) * Math.min(1, dt * rate);
+    g.punch = Math.max(0, (g.punch || 0) - dt * 0.5) * Math.pow(0.02, dt);                         // gone in about half a second
+    g.tilt = (g.tilt || 0) * Math.pow(0.03, dt);
+    const rx = g.x - g.camX, ry = g.y - g.camY - 40;                                                 // the zoom is centred near the runner, softly
+    g.cpx = g.cpx == null ? rx : g.cpx + (rx - g.cpx) * Math.min(1, dt * 3);
+    g.cpy = g.cpy == null ? ry : g.cpy + (ry - g.cpy) * Math.min(1, dt * 3);
+  } else { g.cz = 1; g.punch = 0; g.tilt = 0; }
   g.shake = Math.max(0, g.shake - dt * 30);
   g.squash = Math.max(0, g.squash - dt * 6);
   g.comboBump = Math.max(0, (g.comboBump || 0) - dt * 5);
@@ -1757,6 +1782,12 @@ function drawWorld(g){
     ctx.translate(W / 2, H / 2); ctx.scale(z, z); ctx.translate(-W / 2, -H / 2);
   }
   ctx.scale(ZOOM, ZOOM); ctx.translate(0, sh);
+  const z = camZ(g), keepVW = VW, keepVH = VH;
+  if (z !== 1 || g.tilt) {
+    const px = g.cpx, py = g.cpy;
+    ctx.translate(px, py); ctx.scale(z, z); if (g.tilt) ctx.rotate(g.tilt); ctx.translate(-px, -py);
+    if (z < 1) { VW = keepVW / z + 40; VH = keepVH / z + 40; }   // zoomed out: draw (and cull for) the wider view
+  }
   if (g.mode === 'fall') { drawRunner(g); drawPlatforms(g); } else { drawPlatforms(g); if (!g.demo && SET.chartView !== 'lane') drawWorldNotes(g); drawGhosts(g); drawRunner(g); }
   for (const p of g.parts) { ctx.globalAlpha = 1 - p.life / p.max; ctx.fillStyle = p.color; ctx.fillRect(p.x - g.camX, p.y - g.camY, p.size, p.size); }
   ctx.globalAlpha = 1; ctx.textAlign = 'center';
@@ -1766,6 +1797,7 @@ function drawWorld(g){
     ctx.fillText(p.text, p.x - g.camX + 10, p.y - g.camY - k * 30);
   }
   ctx.globalAlpha = 1;
+  VW = keepVW; VH = keepVH;
   ctx.restore();
 }
 
@@ -2240,7 +2272,7 @@ function renderSettings(){
   $('sPadShow').value = SET.padShow; $('sPadLayout').value = SET.padLayout; $('sPadSize').value = String(SET.padSize);
   $('sLane').value = String(SET.lane); $('sSpeed').value = SET.laneSpeed; $('sSpeedOut').textContent = '×' + SET.laneSpeed;
   $('sHit').value = SET.hitFx;
-  for (const [id, k] of [['sLaneText','laneText'], ['sFastSlow','fastSlow'], ['sNear','near'], ['sGhosts','ghosts'], ['sTricks','tricks'], ['sWindows','windows'], ['sShake','shake'], ['sSpeedFx','speed'], ['sDopa','dopa']]) $(id).checked = !!SET[k];
+  for (const [id, k] of [['sLaneText','laneText'], ['sFastSlow','fastSlow'], ['sNear','near'], ['sGhosts','ghosts'], ['sTricks','tricks'], ['sWindows','windows'], ['sShake','shake'], ['sCamera','camera'], ['sSpeedFx','speed'], ['sDopa','dopa']]) $(id).checked = !!SET[k];
   off.value = offsetMs; showOff();
   renderKeys();
 }
@@ -2281,7 +2313,7 @@ $('sView').addEventListener('change', e => { SET.chartView = e.target.value; sav
 $('sLane').addEventListener('change', e => { SET.lane = +e.target.value; saveSettings(); });
 $('sSpeed').addEventListener('input', e => { SET.laneSpeed = +e.target.value; $('sSpeedOut').textContent = '×' + SET.laneSpeed; saveSettings(); });
 $('sHit').addEventListener('change', e => { SET.hitFx = e.target.value; saveSettings(); });
-for (const [id, k] of [['sLaneText','laneText'], ['sFastSlow','fastSlow'], ['sNear','near'], ['sGhosts','ghosts'], ['sTricks','tricks'], ['sWindows','windows'], ['sShake','shake'], ['sSpeedFx','speed'], ['sDopa','dopa']])
+for (const [id, k] of [['sLaneText','laneText'], ['sFastSlow','fastSlow'], ['sNear','near'], ['sGhosts','ghosts'], ['sTricks','tricks'], ['sWindows','windows'], ['sShake','shake'], ['sCamera','camera'], ['sSpeedFx','speed'], ['sDopa','dopa']])
   $(id).addEventListener('change', e => { SET[k] = e.target.checked; saveSettings(); renderDopa(); });
 function renderDopa(){ applyPalette(); $('dopaBtn').setAttribute('aria-pressed', String(!!SET.dopa)); $('dopaBtn').textContent = 'ドパガキモード：' + (SET.dopa ? 'ON' : 'OFF'); }
 $('dopaBtn').addEventListener('click', () => { SET.dopa = !SET.dopa; saveSettings(); renderDopa(); if (SET.dopa) { initAudio(); sfxBus && tone(actx.currentTime + 0.01, 'square', 880, 0.1, 0.12, sfxBus); tone(actx.currentTime + 0.08, 'square', 1320, 0.14, 0.12, sfxBus); } });
@@ -3333,7 +3365,7 @@ function frame(now){
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     drawSky(G); drawWorld(G); drawSpeed(G);
     if (SET.chartView !== 'world' || G.demo) drawLane(G);
-    else drawHitFx(G, (G.x - G.camX) * ZOOM, (G.y - G.camY - 30) * ZOOM, SET.lane, (G.y - G.camY - 95) * ZOOM, true);
+    else { const [hx, hy] = camPt(G, G.x, G.y - 30); drawHitFx(G, hx, hy, SET.lane, camPt(G, G.x, G.y - 95)[1], true); }
     drawHUD(G);
   }
   edFrame();
