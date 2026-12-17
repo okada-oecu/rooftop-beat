@@ -63,6 +63,7 @@ create policy "songs: read" on storage.objects for select to anon, authenticated
 drop policy if exists "songs: upload" on storage.objects;
 create policy "songs: upload" on storage.objects for insert to anon, authenticated with check (bucket_id = 'songs');
 -- a song file can be removed only once no chart points at it (i.e. after delete_chart)
+-- featured.sql replaces this policy (also keeping songs used by a stage slot): run it again after re-running this file
 drop policy if exists "songs: remove orphans" on storage.objects;
 create policy "songs: remove orphans" on storage.objects for delete to anon, authenticated
   using (bucket_id = 'songs' and not exists (select 1 from public.charts c where c.audio_path = storage.objects.name));
