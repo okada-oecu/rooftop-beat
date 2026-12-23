@@ -44,7 +44,6 @@ kbd{font:700 11px var(--mono);padding:2px 6px;border-radius:4px;border:1px solid
 .stage .bpm small{font-size:11px;color:var(--muted);margin-left:4px;letter-spacing:.1em}
 .stage .name{font-weight:700;font-size:15px}
 .stage .desc{font-size:12px;color:var(--muted);line-height:1.5}
-.stage.feat .name::after{content:'みんなの譜面';display:inline-block;white-space:nowrap;margin-left:8px;font:500 10px var(--mono);letter-spacing:.06em;color:var(--teal);border:1px solid currentColor;border-radius:3px;padding:1px 5px;vertical-align:2px}
 .feat-admin{grid-column:1/-1;display:grid;gap:6px;padding:12px 14px;border:1px dashed rgba(255,181,71,.45);border-radius:5px;font-size:13px}
 .feat-admin .row{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap}
 .stage .best{font:500 11px var(--mono);color:var(--muted);letter-spacing:.06em}
@@ -2147,16 +2146,18 @@ async function loadFeatured(){
     FEATURED = next; store.set('rb-featured', FEATURED);
   } catch(e) {}   // table not set up yet, or server down: keep what we had
   if (!$('menu').hidden) renderStages();
+  renderShared();   // charts in a slot are left out of みんなの譜面
 }
+const inSlot = id => SLOTS.some(k => FEATURED[k] && FEATURED[k].chart_id === id);
 function renderStages(msg){
   const list = menuStages();
   const cards = list.map((s, i) => {
     if (s.song && s.song.state === 'error') return '';   // song file not shipped with this copy (e.g. the public site): hide its stage
     const wait = s.song && s.song.state !== 'ready';
     const note = !s.song ? '' : s.song.state === 'error' ? '曲を読み込めませんでした' : wait ? '曲を読み込み中…' : '';
-    return `<button class="stage${s.song ? ' song' : ''}${s.featured ? ' feat' : ''}" data-i="${i}"${wait ? ' disabled' : ''}><span class="bpm">${Math.round(s.bpm)}<small>BPM</small></span><span class="name">${esc(s.jp)}</span><span class="desc">${note || esc(s.desc)}</span><span class="best">BEST ${store.get('rb-best-' + s.id, 0).toLocaleString()}</span></button>`;
+    return `<button class="stage${s.song ? ' song' : ''}" data-i="${i}"${wait ? ' disabled' : ''}><span class="bpm">${Math.round(s.bpm)}<small>BPM</small></span><span class="name">${esc(s.jp)}</span><span class="desc">${note || esc(s.desc)}</span><span class="best">BEST ${store.get('rb-best-' + s.id, 0).toLocaleString()}</span></button>`;
   }).join('');
-  const admin = !ADMIN || !shareOn() ? '' : `<div class="feat-admin"><b>ステージ枠（管理者）</b><span class="hint">${msg ? esc(msg) : '「みんなの譜面」の各行にある「ステージに置く」で、この3つの枠を差し替えられます。全員の画面に反映されます。'}</span>
+  const admin = !ADMIN || !shareOn() ? '' : `<div class="feat-admin"><b>ステージ枠（管理者）</b><span class="hint">${msg ? esc(msg) : '「みんなの譜面」の各行にある「ステージに置く」で、この3つの枠を差し替えられます。置いた譜面は「みんなの譜面」には出なくなり、元に戻すとまた出ます。'}</span>
     ${SLOTS.map(slot => { const f = FEATURED[slot], base = STAGES.find(s => s.id === slot);
       return `<div class="row"><span>${base.jp}：${f ? `<b>${esc(f.title)}</b> by ${esc(f.author)}` : '自動生成（初期のまま）'}</span>${f ? `<button class="mini" data-reset="${slot}">元に戻す</button>` : ''}</div>`; }).join('')}</div>`;
   $('stages').innerHTML = cards + admin;
@@ -2192,6 +2193,7 @@ $('stages').addEventListener('click', async e => {
       delete FEATURED[slot]; store.set('rb-featured', FEATURED);
       await dropUnusedSong(gone[0].audio_path);
       renderStages(`${STAGES.find(s => s.id === slot).jp} を元に戻しました。`);
+      renderShared();
     } catch(err) { renderStages('元に戻せませんでした：' + err.message); }
     return;
   }
@@ -2682,12 +2684,13 @@ function renderShared(msg){
   $('sharedTabs').hidden = !shareOn();
   if (!shareOn()) { $('sharedNote').textContent = 'サーバーがまだつながっていません（README の「みんなの譜面」を参照）。'; box.innerHTML = ''; return; }
   $('sharedNote').textContent = msg || ({ loading:'読み込み中…', error:'一覧を読み込めませんでした。通信状況を確かめて「更新」を押してください。', down:SERVER_DOWN }[SHARE.state]
-    || (SHARE.list.length ? '' : $('sharedSearch').value.trim() ? '見つかりませんでした。別のことばで探してみてください。' : 'まだ譜面がありません。マイ曲のエディタで「みんなに公開」を押すと、ここに並びます。'));
+    || (SHARE.list.some(c => !inSlot(c.id)) ? '' : $('sharedSearch').value.trim() ? '見つかりませんでした。別のことばで探してみてください。' : 'まだ譜面がありません。マイ曲のエディタで「みんなに公開」を押すと、ここに並びます。'));
   box.innerHTML = SHARE.state === 'ready' ? SHARE.list.map((c, i) => {
+    if (inSlot(c.id)) return '';   // it is one of the stages above
     if (ADMIN && SHARE.editing === c.id) return `<div class="mysong"><div class="edit">
       <input id="edT" maxlength="60" value="${esc(c.title)}" aria-label="曲名"><input id="edA" maxlength="24" value="${esc(c.author)}" aria-label="作者名"></div>
       <div class="row"><button class="mini primary" data-act="save" data-i="${i}">保存</button><button class="mini" data-act="cancel" data-i="${i}">やめる</button></div></div>`;
-    const tools = ADMIN ? `<button class="mini" data-act="hide" data-i="${i}">${c.hidden ? '再表示' : '非表示'}</button><button class="mini" data-act="rename" data-i="${i}">名前を変える</button><button class="mini danger" data-act="adel" data-i="${i}">削除</button><select class="mini" data-act="feat" data-i="${i}" aria-label="ステージ枠に置く"><option value="">ステージに置く…</option>${SLOTS.map(slot => `<option value="${slot}">${STAGES.find(s => s.id === slot).jp}${FEATURED[slot] && FEATURED[slot].chart_id === c.id ? '（置いてある）' : ''}</option>`).join('')}</select>`
+    const tools = ADMIN ? `<button class="mini" data-act="hide" data-i="${i}">${c.hidden ? '再表示' : '非表示'}</button><button class="mini" data-act="rename" data-i="${i}">名前を変える</button><button class="mini danger" data-act="adel" data-i="${i}">削除</button><select class="mini" data-act="feat" data-i="${i}" aria-label="ステージ枠に置く"><option value="">ステージに置く…</option>${SLOTS.map(slot => `<option value="${slot}">${STAGES.find(s => s.id === slot).jp}</option>`).join('')}</select>`
       : SHARE.mine.has(c.id) ? `<button class="mini danger" data-act="del" data-i="${i}">公開をやめる</button>` : '';
     return `<div class="mysong${c.hidden ? ' is-hidden' : ''}"><div class="meta"><b>${esc(c.title)}${c.hidden ? '<span class="tag hid">非表示中</span>' : ''}</b><span>by ${esc(c.author)} · ${Math.round(c.bpm)} BPM · ${fmtTime(c.duration)} · ノーツ ${c.note_count} · ${c.plays} 回プレイ · BEST ${store.get('rb-best-my-s-' + c.id, 0).toLocaleString()}${ADMIN ? ' · ' + new Date(c.created_at).toLocaleString('ja-JP', { month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit' }) : ''}</span></div>
     <div class="row"><button class="mini primary" data-act="play" data-i="${i}">遊ぶ</button>${tools}</div></div>`;
@@ -2722,10 +2725,6 @@ $('sharedList').addEventListener('click', async e => {
         const r = await supa(one, { method:'PATCH', headers:json, body:JSON.stringify({ title, author }) });
         if (!r || !r.length) throw new Error('権限がありません');
         SHARE.editing = null;
-        if (SLOTS.some(k => FEATURED[k] && FEATURED[k].chart_id === c.id)) {   // the stage slot holding this chart shows the new name too
-          await supa(`/rest/v1/featured?chart_id=eq.${c.id}`, { method:'PATCH', headers:json, body:JSON.stringify({ title, author }) }).catch(() => {});
-          loadFeatured();
-        }
       } else if (act === 'adel') {
         const r = await supa(one, { method:'DELETE', headers:json });
         if (!r || !r.length) throw new Error('権限がありません');
