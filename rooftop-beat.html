@@ -28,10 +28,16 @@ h1{font-size:clamp(42px,10vw,74px);line-height:.92;letter-spacing:.01em}
 h1 span{color:var(--amber)}
 h2{font-size:clamp(30px,7vw,46px);line-height:1}
 .lede{margin:0;color:var(--muted);line-height:1.7;font-size:15px}
-.howto{display:grid;grid-template-columns:auto 1fr;gap:9px 12px;font-size:14px;line-height:1.5;align-items:baseline}
+.keys{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;font-size:14px;font-weight:700}
+.keys>span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.keys .mini{margin-left:auto}
+.keys small{flex-basis:100%;font-size:13px;font-weight:500;color:var(--muted)}
+#howDlg .panel{background:rgba(18,11,32,.97)}
+.howto{display:grid;grid-template-columns:auto 1fr;gap:12px 14px;font-size:14px;line-height:1.5;align-items:baseline}
 .key{display:inline-grid;place-items:center;width:30px;height:24px;border-radius:5px;font:700 14px var(--mono);color:#1a0f08}
 .key.up{background:var(--amber)} .key.hold{background:var(--teal)} .key.down{background:var(--lilac)} .key.right{background:var(--lime)} .key.left{background:#ff8ad8} .key.roll{background:#ff8a4c;border-radius:6px}
-.howto b{font-weight:700}
+.howto>span:not(.key){color:var(--muted)}
+.howto b{font-weight:700;color:var(--ink)}
 .howto small{color:var(--muted);font-size:12px}
 kbd{font:700 11px var(--mono);padding:2px 6px;border-radius:4px;border:1px solid rgba(255,244,230,.3);background:rgba(255,244,230,.06);white-space:nowrap}
 .stages{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
@@ -162,14 +168,12 @@ kbd{font:700 11px var(--mono);padding:2px 6px;border-radius:4px;border:1px solid
     <p class="eyebrow">RHYTHM PARKOUR</p>
     <h1>ROOFTOP<br><span>BEAT</span></h1>
     <p class="lede">ビートに合わせて屋上から屋上へ。踏み外したり、ぶつかったら一発アウト。</p>
-    <div class="howto">
-      <span class="key up">↑</span><span><b>ジャンプ</b> … 屋上の端で拍に合わせて押す</span>
-      <span class="key hold">↑</span><span><b>溜めジャンプ</b> … 長押しで溜めて、終わりの拍で離す。広い谷を越える</span>
-      <span class="key down">↓</span><span><b>スライディング</b> … 配管の下をくぐる。押し忘れると激突</span>
-      <span class="key right">→</span><span><b>壁キック</b> … 高いビルへ↑で跳び、壁に着いた拍で→。屋上へ駆け上がる。光る浮き床に乗ったらすぐ次の↑</span>
-      <span class="key left">←</span><span><b>壁ジャンプ</b> … 看板とビルの間へ↑で跳び、右の壁に着いたら →、左の壁に着いたら ← を交互に。マリオのように壁を蹴って登る。光る浮き床に乗ったらすぐ次の↑</span>
-      <span class="key roll">↓</span><span><b>受け身</b> … ヒビの入った屋上は決まった拍で抜け落ちる。下の階に着地した瞬間に↓。オレンジの四角が目印</span>
-      <span class="key down">↓</span><span><b>ビルの中</b> … ↑ で窓を突き破って飛び込み、机は ↓ でくぐる。↑ で反対の窓から飛び出す</span>
+    <div class="keys">
+      <span><span class="key up">↑</span>跳ぶ</span>
+      <span><span class="key down">↓</span>くぐる・受け身</span>
+      <span><span class="key right">→</span><span class="key left">←</span>壁を蹴る</span>
+      <button class="mini" id="howOpen">遊び方</button>
+      <small>帯のついた印は長押しして、帯の終わりで離す</small>
     </div>
     <div class="stages" id="stages"></div>
     <section class="mine">
@@ -187,7 +191,26 @@ kbd{font:700 11px var(--mono);padding:2px 6px;border-radius:4px;border:1px solid
       <div id="sharedList" class="stats" style="grid-template-columns:1fr"></div>
     </section>
     <div class="row"><button class="btn" id="setOpen">設定（音量・譜面・演出・キー・タイミング）</button><button class="btn" id="dopaBtn" aria-pressed="false">ドパガキモード：OFF</button></div>
-    <p class="hint" style="margin-top:-6px"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> や <kbd>Space</kbd>（＝↑）でも操作できます。キーは設定で入れ替えられます。スマホは画面右下のボタン。曲と譜面がズレて感じたら、設定の「音に合わせて自動調整」を（ワイヤレスイヤホンは特に遅れます）。<kbd>Esc</kbd> で一時停止。</p>
+    <p class="hint" style="margin-top:-6px">曲と譜面がズレて感じたら、設定の「音に合わせて自動調整」を（ワイヤレスイヤホンは特に遅れます）。</p>
+  </div>
+</div>
+
+<div id="howDlg" class="overlay" role="dialog" aria-modal="true" aria-labelledby="howTitle" hidden>
+  <div class="panel">
+    <p class="eyebrow">HOW TO PLAY</p>
+    <h2 id="howTitle" style="font-size:30px">遊び方</h2>
+    <p class="lede">流れてくる印が白い輪に重なった瞬間に、同じ向きのキーを押します。</p>
+    <div class="howto">
+      <span class="key up">↑</span><span><b>ジャンプ</b><br>屋上の端で押す</span>
+      <span class="key hold">↑</span><span><b>溜めジャンプ</b><br>長押しして、帯の終わりで離す</span>
+      <span class="key down">↓</span><span><b>スライディング</b><br>配管の前で押す。帯が長いときは、終わりまで押し続ける</span>
+      <span class="key right">→</span><span><b>壁キック</b><br>↑で高いビルへ跳び、壁に着いたら →</span>
+      <span class="key left">←</span><span><b>壁ジャンプ</b><br>右の壁に着いたら →、左の壁に着いたら ←</span>
+      <span class="key roll">↓</span><span><b>受け身</b><br>ヒビの入った屋上から落ちたら、着地の瞬間に押す</span>
+      <span class="key down">↓</span><span><b>ビルの中</b><br>↑で窓から飛び込み、机は ↓、出るときは ↑</span>
+    </div>
+    <p class="hint">キーボードは <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> や <kbd>Space</kbd>（＝↑）でも操作でき、設定で入れ替えられます。スマホは画面のボタンで操作します。<kbd>Esc</kbd> で一時停止。</p>
+    <div class="row"><button class="btn primary" id="howClose">閉じる</button></div>
   </div>
 </div>
 
@@ -2281,6 +2304,10 @@ function renderSettings(){
 function openSettings(from){ setFrom = from; renderSettings(); $('setDlg').hidden = false; $('setClose').focus(); }
 function closeSettings(){ KEYCAP = null; $('setDlg').hidden = true; if (setFrom === 'pause') $('resume').focus(); }
 $('setOpen').addEventListener('click', () => openSettings('menu'));
+function closeHow(){ $('howDlg').hidden = true; $('howOpen').focus(); }
+$('howOpen').addEventListener('click', () => { $('howDlg').hidden = false; $('howDlg').scrollTop = 0; $('howClose').focus({ preventScroll:true }); });
+$('howClose').addEventListener('click', closeHow);
+$('howDlg').addEventListener('click', e => { if (e.target === $('howDlg')) closeHow(); });
 $('admLogin').addEventListener('click', async e => {
   const email = $('admEmail').value.trim(), pass = $('admPass').value;
   if (!shareOn()) return renderAdmin('サーバーがまだつながっていません。');
@@ -2331,6 +2358,7 @@ window.addEventListener('keydown', e => {
   if (KEYCAP) { e.preventDefault(); captureKey(e.code); return; }
   if (!$('padBar').hidden) { if (e.code === 'Escape' || e.code === 'Enter') closePadEdit(e.code === 'Enter'); return; }
   if (!$('cal').hidden) { if (CAL.on && (e.code === 'Space' || keyDir(e.code))) { e.preventDefault(); if (!e.repeat) calTap(); } return; }
+  if (!$('howDlg').hidden) { if (e.code === 'Escape') closeHow(); return; }
   if (!$('setDlg').hidden) { if (e.code === 'Escape') closeSettings(); return; }
   if (ED.open) return;
   if (e.code === 'Escape' || e.code === 'KeyP') { if (G && !G.demo && G.running) setPause(!paused); return; }
